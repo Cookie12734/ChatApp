@@ -51,6 +51,8 @@ class LoginRateLimitError extends CredentialsSignin {
  */
 declare module "next-auth" {
   interface Session extends DefaultSession {
+    sessionVersion?: number;
+    tokenExpiresAt?: number;
     user: {
       id: string;
     } & DefaultSession["user"];
@@ -284,6 +286,9 @@ export const authConfig = {
     session({ session, token }) {
       if (session.user && token.sub) {
         session.user.id = token.sub;
+        session.sessionVersion = token.sessionVersion ?? 0;
+        if (typeof token.exp === "number")
+          session.tokenExpiresAt = token.exp * 1000;
       }
       return session;
     },

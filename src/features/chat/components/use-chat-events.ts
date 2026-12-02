@@ -25,6 +25,7 @@ export function useChatEvents({
       handlers.current.onOpen();
     };
     events.onerror = () => handlers.current.onConnectionChange(false);
+    events.addEventListener("sync", () => handlers.current.onOpen());
     events.addEventListener("chat", (event: MessageEvent<string>) => {
       let payload: ChatEvent;
       try {

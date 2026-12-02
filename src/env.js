@@ -18,6 +18,9 @@ export const env = createEnv({
     EMAIL_FROM: z.string().optional(),
     MODERATOR_EMAILS: z.string().optional(),
     DATABASE_URL: z.string().url(),
+    CHAT_NATS_SERVERS: z.string().optional(),
+    CHAT_NATS_TOKEN: z.string().optional(),
+    CHAT_NATS_TLS: z.enum(["true", "false"]).optional(),
     NODE_ENV: z
       .enum(["development", "test", "production"])
       .default("development"),
@@ -50,6 +53,9 @@ export const env = createEnv({
     EMAIL_FROM: process.env.EMAIL_FROM,
     MODERATOR_EMAILS: process.env.MODERATOR_EMAILS,
     DATABASE_URL: process.env.DATABASE_URL,
+    CHAT_NATS_SERVERS: process.env.CHAT_NATS_SERVERS,
+    CHAT_NATS_TOKEN: process.env.CHAT_NATS_TOKEN,
+    CHAT_NATS_TLS: process.env.CHAT_NATS_TLS,
     NODE_ENV: process.env.NODE_ENV,
     TRUST_PROXY_HEADERS: process.env.TRUST_PROXY_HEADERS,
     VAPID_PRIVATE_KEY: process.env.VAPID_PRIVATE_KEY,

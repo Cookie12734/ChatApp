@@ -1,4 +1,5 @@
 import type { PrismaClient } from "@prisma/client";
+import { getChatBroker } from "./nats-chat-events.ts";
 
 export type ChatEvent =
   | { kind: "server-state"; serverId: string; userIds: string[] }
@@ -50,7 +51,7 @@ export async function publishServerState(
     ],
   });
 }
-type ChatEventListener = (event: ChatEvent) => void;
+type ChatEventListener = (event: ChatEvent, frame?: Uint8Array) => void;
 type ChatEventSubscription = {
   listener: ChatEventListener;
   serverIds: ReadonlySet<string>;
@@ -231,10 +232,18 @@ async function pollChatEvents(db: ChatEventDatabase) {
   }
 }
 
-export function subscribeToChatEvents(
+export async function subscribeToChatEvents(
   db: ChatEventDatabase,
   subscription: ChatEventSubscription,
+  disconnect: () => void,
 ) {
+  if (process.env.CHAT_NATS_SERVERS) {
+    const broker = await getChatBroker(process.env.CHAT_NATS_SERVERS);
+    return broker.subscribe(subscription.userId, subscription.serverIds, {
+      event: subscription.listener,
+      disconnect,
+    });
+  }
   streamState.subscriptions.set(subscription.listener, subscription);
   streamState.subscriptionVersion += 1;
   if (!streamState.pollTimer) {
@@ -270,6 +279,23 @@ async function cleanupExpiredEvents(db: ChatEventDatabase) {
 }
 
 export async function publishChatEvent(
+  db: ChatEventDatabase,
+  event: ChatEvent,
+) {
+  if (process.env.CHAT_NATS_SERVERS) {
+    try {
+      const broker = await getChatBroker(process.env.CHAT_NATS_SERVERS);
+      await broker.publish(event);
+    } catch {
+      // The message is already committed. Active clients also reconcile from PostgreSQL.
+      console.error("Failed to publish NATS chat notification");
+    }
+    return;
+  }
+  await publishPostgresChatEvent(db, event);
+}
+
+export async function publishPostgresChatEvent(
   db: ChatEventDatabase,
   event: ChatEvent,
 ) {

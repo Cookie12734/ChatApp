@@ -9,6 +9,9 @@ import { createMatchingTopicVector } from "../src/features/chat/server/matching-
 import {
   getChatEventRecord,
   publishChatEvent,
+  publishPostgresChatEvent,
+  subscribeToChatEvents,
+  type ChatEvent,
 } from "../src/server/chat-events";
 
 import { PrismaClient } from "@prisma/client";
@@ -27,6 +30,33 @@ let serverId = "";
 let channelId = "";
 let groupId = "";
 const chatEventIds: bigint[] = [];
+const brokerMessages: Array<{ id: string; kind: ChatEvent["kind"] }> = [];
+let stopObserving: (() => void) | undefined;
+let observerDisconnected = false;
+
+async function publishFixture(event: ChatEvent) {
+  if (process.env.CHAT_NATS_SERVERS) return publishChatEvent(prisma, event);
+  const row = await prisma.chatEvent.create({
+    data: getChatEventRecord(event),
+  });
+  chatEventIds.push(row.id);
+}
+
+function notificationCount(messageId?: string, kind?: ChatEvent["kind"]) {
+  if (process.env.CHAT_NATS_SERVERS)
+    return brokerMessages.filter(
+      (e) => (!messageId || e.id === messageId) && (!kind || e.kind === kind),
+    ).length;
+  return prisma.chatEvent.count({
+    where: {
+      OR: [{ audienceIds: { has: ownerId } }, { serverId }],
+      ...(messageId
+        ? { payload: { path: ["messageId"], equals: messageId } }
+        : {}),
+      kind,
+    },
+  });
+}
 
 async function login(page: Page, email = ownerEmail) {
   // Each case exercises login independently for this run's synthetic users.
@@ -126,6 +156,45 @@ async function cleanPickerAttachments(prefix: string) {
 }
 
 test.describe.configure({ mode: "serial" });
+
+// Cases reuse the same two people. Navigation in a previous case must not
+// exhaust the next case's SSE connection-attempt window.
+test.beforeEach(async () => {
+  if (process.env.CHAT_NATS_SERVERS) {
+    observerDisconnected = false;
+    brokerMessages.length = 0;
+    stopObserving = await subscribeToChatEvents(
+      prisma,
+      {
+        userId: ownerId,
+        serverIds: new Set([serverId]),
+        listener(event) {
+          brokerMessages.push({
+            id: "messageId" in event ? (event.messageId ?? "") : "",
+            kind: event.kind,
+          });
+        },
+      },
+      () => {
+        observerDisconnected = true;
+      },
+    );
+  }
+  await prisma.rateLimitBucket.deleteMany({
+    where: {
+      key: {
+        in: [ownerId, memberId].map((id) =>
+          createRateLimitKey("chat:sse:user", id),
+        ),
+      },
+    },
+  });
+});
+
+test.afterEach(() => {
+  stopObserving?.();
+  expect(observerDisconnected).toBe(false);
+});
 
 test("サーバーメンバーからサーバープロフィールを開ける", async ({ page }) => {
   await login(page);
@@ -1135,22 +1204,14 @@ test("スクロール中の新着件数と未読線を表示する", async ({ pa
   const newMessage = await prisma.serverMessage.create({
     data: { channelId, content, senderId: memberId, serverId },
   });
-  const event = await prisma.chatEvent.create({
-    data: {
-      audienceIds: [],
-      kind: "server",
-      serverId,
-      payload: {
-        change: "created",
-        channelId,
-        kind: "server",
-        messageId: newMessage.id,
-        senderId: memberId,
-        serverId,
-      },
-    },
+  await publishFixture({
+    change: "created",
+    channelId,
+    kind: "server",
+    messageId: newMessage.id,
+    senderId: memberId,
+    serverId,
   });
-  chatEventIds.push(event.id);
 
   const newMessageButton = page.getByRole("button", {
     name: "新しいメッセージ 1件",
@@ -1268,20 +1329,13 @@ test("グループDMの過去ログと相手の新着が時系列で表示され
   const incoming = await prisma.groupMessage.create({
     data: { groupId, senderId: memberId, content },
   });
-  const event = await prisma.chatEvent.create({
-    data: {
-      kind: "group",
-      audienceIds: [ownerId, memberId],
-      payload: {
-        kind: "group",
-        groupId,
-        userIds: [ownerId, memberId],
-        messageId: incoming.id,
-        change: "created",
-      },
-    },
+  await publishFixture({
+    kind: "group",
+    groupId,
+    userIds: [ownerId, memberId],
+    messageId: incoming.id,
+    change: "created",
   });
-  chatEventIds.push(event.id);
   await expect(
     dialog.locator("article").getByText(content, { exact: true }),
   ).toBeVisible({
@@ -1603,10 +1657,8 @@ test("全チャットの再送で添付の変更と4件上限の迂回を拒否�
       attachmentIds: ids.slice(0, 4),
     };
     const message = await send(input);
-    const eventWhere = {
-      OR: [{ audienceIds: { has: ownerId } }, { serverId }],
-    };
-    const firstEventCount = await prisma.chatEvent.count({ where: eventWhere });
+    await expect.poll(() => notificationCount(message.id)).toBe(1);
+    const firstEventCount = await notificationCount();
     expect(
       (
         await send({
@@ -1615,9 +1667,8 @@ test("全チャットの再送で添付の変更と4件上限の迂回を拒否�
         })
       ).id,
     ).toBe(message.id);
-    expect(await prisma.chatEvent.count({ where: eventWhere })).toBe(
-      firstEventCount,
-    );
+    expect(await notificationCount(message.id)).toBe(1);
+    expect(await notificationCount()).toBe(firstEventCount);
     for (const changed of [[], ids.slice(0, 1), ids.slice(1), ids.slice(4)]) {
       await expect(
         send({ ...input, attachmentIds: changed }),
@@ -1720,14 +1771,7 @@ for (const kind of ["direct", "server"] as const) {
             where: { senderId: ownerId, content },
           });
     expect(messages).toHaveLength(1);
-    expect(
-      await prisma.chatEvent.count({
-        where: {
-          kind,
-          payload: { path: ["messageId"], equals: messages[0]!.id },
-        },
-      }),
-    ).toBe(1);
+    await expect.poll(() => notificationCount(messages[0]!.id, kind)).toBe(1);
   });
 }
 
@@ -2477,7 +2521,7 @@ test("イベントの採番と確定を直列化して小さいIDの取りこぼ
   let second: Promise<void> | undefined;
   try {
     await ready;
-    second = publishChatEvent(prisma, {
+    second = publishPostgresChatEvent(prisma, {
       kind: "direct",
       change: "created",
       messageId: secondMessage,

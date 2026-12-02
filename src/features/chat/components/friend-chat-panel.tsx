@@ -73,6 +73,7 @@ import {
   type MessageSendAttempt,
 } from "../message-send-attempt";
 import { sortFriendsByLatestMessage } from "../friend-overview";
+import { createRefreshBatch } from "../realtime-messages";
 import { useMessageViewport } from "~/features/chat/components/use-message-viewport";
 import { matchesFriendSearch } from "~/features/chat/friend-search";
 import {
@@ -1017,10 +1018,13 @@ export function FriendChatPanel({
       : null;
   const canSendDirectMessage = directConversation?.canSend ?? false;
   const { mutate: publishTyping } = api.chat.setTyping.useMutation();
+  const realtimeRefresh = useMemo(() => createRefreshBatch(), []);
+  useEffect(() => () => realtimeRefresh.clear(), [realtimeRefresh]);
 
   useChatEvents({
     onConnectionChange: setIsRealtimeConnected,
     onOpen: () => {
+      void utils.group.list.invalidate();
       void utils.chat.getFriends.invalidate();
       void utils.server.getOverview.invalidate();
       if (selectedFriendId) {
@@ -1050,11 +1054,14 @@ export function FriendChatPanel({
         const peerId = payload.userIds.find(
           (id) => id !== currentServerUser?.id,
         );
-        if (peerId) void refreshFriend(peerId);
+        if (peerId)
+          realtimeRefresh.add(`friend:${peerId}`, () => refreshFriend(peerId));
         if (selectedFriendId && payload.userIds.includes(selectedFriendId)) {
-          void utils.chat.getConversation.invalidate({
-            friendId: selectedFriendId,
-          });
+          realtimeRefresh.add(`dm:${selectedFriendId}`, () =>
+            utils.chat.getConversation.invalidate({
+              friendId: selectedFriendId,
+            }),
+          );
         }
         return;
       }
@@ -1067,13 +1074,18 @@ export function FriendChatPanel({
               selectedServerChannel?.name === "general"));
 
         if (isSelectedChannel && selectedServerChannel?.id) {
-          void utils.server.getConversation.invalidate({
-            channelId: selectedServerChannel.id,
-            serverId: payload.serverId,
-          });
+          const channelId = selectedServerChannel.id;
+          realtimeRefresh.add(`channel:${channelId}`, () =>
+            utils.server.getConversation.invalidate({
+              channelId,
+              serverId: payload.serverId,
+            }),
+          );
         }
         if (payload.change === "deleted" && !isSelectedChannel) {
-          void utils.server.getOverview.invalidate();
+          realtimeRefresh.add("overview", () =>
+            utils.server.getOverview.invalidate(),
+          );
           return;
         }
         if (payload.change === "created") {

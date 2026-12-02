@@ -9,10 +9,33 @@ import {
 } from "./message-page.ts";
 import {
   createMessageEventQueue,
+  createRefreshBatch,
   updateMessagePages,
 } from "./realtime-messages.ts";
 
 const message = (id, timestamp) => ({ id, createdAt: new Date(timestamp) });
+
+test("a burst coalesces and events during a fetch cause exactly one trailing refresh", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const batch = createRefreshBatch();
+  const pending = Promise.withResolvers();
+  let calls = 0;
+  const refresh = async () => {
+    calls++;
+    await pending.promise;
+  };
+  for (let i = 0; i < 100; i++) batch.add("room", refresh);
+  t.mock.timers.tick(250);
+  assert.equal(calls, 1);
+  for (let i = 0; i < 100; i++) batch.add("room", refresh);
+  t.mock.timers.tick(500);
+  assert.equal(calls, 1);
+  pending.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  t.mock.timers.tick(250);
+  assert.equal(calls, 2);
+  batch.clear();
+});
 
 test("history defaults to 25 messages and pages without gaps at equal timestamps", () => {
   const all = Array.from({ length: 61 }, (_, i) =>
