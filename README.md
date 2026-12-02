@@ -13,6 +13,13 @@
 
 `npm run dev`は起動前にDBへmigrationを適用します。接続先を確認してから実行してください。
 
+### Node.js
+
+Node.js 24.22.3以上の24.xを使用してください。最低バージョンは[2026年11月11日のセキュリティリリース](https://nodejs.org/en/blog/vulnerability/november-2026-security-releases)を含みます。
+バージョンの指定は`package.json`の`engines.node`と`.nvmrc`にあります。nvmを使う場合は`nvm install`、`nvm use`で切り替えてください。nvm-windowsでは`nvm install 24.22.3`、`nvm use 24.22.3`を実行します。
+
+開発環境とデプロイ先のNode.js本体を更新し、`node --version`を確認してから`npm ci`と`npm run build`を実行してください。稼働中のアプリは更新後のNode.jsで再起動してください。
+
 ## 高負荷時の構成
 
 複数のNext.jsプロセスをロードバランサーの背後で動かし、PostgreSQLとCore NATSを共有できます。送信APIはメッセージをPostgreSQLに確定してから、本文を含まない変更通知をNATSに発行します。各プロセスは接続中のユーザーとその所属サーバーだけを購読し、同じ宛先へのSSE接続には受信したフレームを共有します。送信APIと受信先のSSEは別々のインスタンスに振り分けられます。
