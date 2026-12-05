@@ -5,6 +5,8 @@ import {
   canOpenChatEventConnection,
   canReceiveChatEvent,
   getChatEventRecord,
+  publishChatEvent,
+  subscribeToChatEvents,
   shouldReplayLocalChatEvent,
   takePendingLocalEventIds,
 } from "./chat-events.ts";
@@ -138,4 +140,104 @@ test("a local event is replayed when the subscriber set changed", () => {
   assert.equal(shouldReplayLocalChatEvent(3, 3), false);
   assert.equal(shouldReplayLocalChatEvent(3, 4), true);
   assert.equal(shouldReplayLocalChatEvent(undefined, 4), true);
+});
+
+test("subscribers receive client event fields while audience lists stay in the broker", async (t) => {
+  const events = [];
+  const records = [];
+  const db = {
+    chatEvent: {
+      findFirst: async () => null,
+      findMany: async () => [],
+      create: async ({ data }) => ({ id: BigInt(records.push(data)) }),
+      deleteMany: async () => ({ count: 0 }),
+    },
+    $queryRaw: async () => [],
+    $transaction: async (operation) => operation(db),
+  };
+  const recipient = "current-user";
+  t.after(
+    subscribeToChatEvents(db, {
+      listener: (event) => events.push(JSON.parse(JSON.stringify(event))),
+      serverIds: new Set(["server-a"]),
+      userId: recipient,
+    }),
+  );
+  const audience = ["other-member", recipient, "former-member"];
+  for (const [internal, client] of [
+    [
+      { kind: "server-state", serverId: "server-a", userIds: audience },
+      { kind: "server-state", serverId: "server-a" },
+    ],
+    [
+      { kind: "group", groupId: "group-a", userIds: audience },
+      { kind: "group", groupId: "group-a" },
+    ],
+    [
+      {
+        kind: "group",
+        groupId: "group-a",
+        messageId: "message-a",
+        change: "updated",
+        userIds: audience,
+      },
+      {
+        kind: "group",
+        groupId: "group-a",
+        messageId: "message-a",
+        change: "updated",
+      },
+    ],
+    [
+      {
+        kind: "typing",
+        isTyping: true,
+        senderId: "friend",
+        userName: "Friend",
+        userIds: ["friend", recipient],
+      },
+      {
+        kind: "typing",
+        isTyping: true,
+        senderId: "friend",
+        userName: "Friend",
+      },
+    ],
+    [
+      {
+        kind: "direct",
+        change: "created",
+        messageId: "message-b",
+        userIds: ["friend", recipient],
+      },
+      {
+        kind: "direct",
+        change: "created",
+        messageId: "message-b",
+        userIds: [recipient, "friend"],
+      },
+    ],
+    [
+      {
+        kind: "server",
+        change: "updated",
+        channelId: null,
+        messageId: "message-c",
+        senderId: recipient,
+        serverId: "server-a",
+      },
+      {
+        kind: "server",
+        change: "updated",
+        channelId: null,
+        messageId: "message-c",
+        senderId: recipient,
+        serverId: "server-a",
+      },
+    ],
+  ]) {
+    await publishChatEvent(db, internal);
+    assert.deepEqual(events.shift(), client);
+    assert.deepEqual(records.at(-1).audienceIds, internal.userIds ?? []);
+  }
 });

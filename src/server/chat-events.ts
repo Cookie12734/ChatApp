@@ -50,7 +50,52 @@ export async function publishServerState(
     ],
   });
 }
-type ChatEventListener = (event: ChatEvent) => void;
+// Routing audiences are private to the broker. In particular a membership-change
+// event may target a former member as well as every remaining member.
+function toClientChatEvent(event: ChatEvent, recipientId: string) {
+  switch (event.kind) {
+    case "server-state":
+      return { kind: event.kind, serverId: event.serverId };
+    case "group":
+      return {
+        kind: event.kind,
+        groupId: event.groupId,
+        change: event.change,
+        messageId: event.messageId,
+      };
+    case "typing":
+      return {
+        kind: event.kind,
+        isTyping: event.isTyping,
+        senderId: event.senderId,
+        userName: event.userName,
+      };
+    case "direct": {
+      // Existing clients use the two DM participant IDs to refresh the peer.
+      const peer = event.userIds.find((id) => id !== recipientId);
+      return {
+        kind: event.kind,
+        change: event.change,
+        messageId: event.messageId,
+        userIds: peer ? [recipientId, peer] : [recipientId],
+      };
+    }
+    case "server":
+      return {
+        kind: event.kind,
+        change: event.change,
+        channelId: event.channelId,
+        messageId: event.messageId,
+        senderId: event.senderId,
+        serverId: event.serverId,
+      };
+  }
+  event satisfies never;
+  throw new Error("Unknown chat event kind");
+}
+
+export type ClientChatEvent = ReturnType<typeof toClientChatEvent>;
+type ChatEventListener = (event: ClientChatEvent) => void;
 type ChatEventSubscription = {
   listener: ChatEventListener;
   serverIds: ReadonlySet<string>;
@@ -143,7 +188,7 @@ function emitChatEvent(event: ChatEvent) {
     }
 
     try {
-      subscription.listener(event);
+      subscription.listener(toClientChatEvent(event, subscription.userId));
     } catch (error) {
       console.error("Failed to deliver chat event", error);
     }
