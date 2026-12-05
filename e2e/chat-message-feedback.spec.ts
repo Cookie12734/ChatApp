@@ -143,6 +143,62 @@ test("サーバーメンバーからサーバープロフィールを開ける",
   ).toBeVisible();
 });
 
+test("プロフィールとサーバーのアイコン更新を同じURLで読み直せる", async ({
+  page,
+}) => {
+  await login(page);
+  const owner = await prisma.user.findUniqueOrThrow({
+    where: { id: ownerId },
+    select: { userId: true, image: true },
+  });
+  const server = await prisma.chatServer.findUniqueOrThrow({
+    where: { id: serverId },
+    select: { image: true },
+  });
+  const serverIcon = `/api/servers/${serverId}/icon`;
+  const endpoints = [
+    { upload: "/api/profile/icon", read: `/api/profile/icon/${owner.userId}` },
+    { upload: serverIcon, read: serverIcon },
+  ];
+
+  try {
+    for (const color of ["red", "blue"]) {
+      const buffer = await sharp({
+        create: { width: 2, height: 2, channels: 3, background: color },
+      })
+        .png()
+        .toBuffer();
+
+      for (const { upload, read } of endpoints) {
+        const result = await page.request.post(upload, {
+          multipart: {
+            icon: { name: "icon.png", mimeType: "image/png", buffer },
+          },
+        });
+        expect(result.ok()).toBe(true);
+        const icon = await page.evaluate(async (url) => {
+          const response = await fetch(url);
+          return {
+            cache: response.headers.get("cache-control"),
+            bytes: Array.from(new Uint8Array(await response.arrayBuffer())),
+          };
+        }, read);
+        expect(icon.cache).toContain("no-store");
+        expect(icon.bytes).toEqual([...buffer]);
+      }
+    }
+  } finally {
+    await prisma.user.update({
+      where: { id: ownerId },
+      data: { image: owner.image },
+    });
+    await prisma.chatServer.update({
+      where: { id: serverId },
+      data: { image: server.image },
+    });
+  }
+});
+
 test("双方向ブロックでサーバープロフィールを伏せ、メンバー管理を維持する", async ({
   page,
 }) => {

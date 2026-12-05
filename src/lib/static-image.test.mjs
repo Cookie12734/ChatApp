@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  createPrivateIconResponse,
   decodeStaticImageDataUrl,
   readLimitedRequestBody,
   readLimitedUploadFormData,
@@ -182,4 +183,22 @@ test("stored static images decode without accepting arbitrary data URLs", () => 
     decodeStaticImageDataUrl("data:text/html;base64,PGgxPg=="),
     null,
   );
+});
+
+test("authenticated icon responses prevent reuse after account or image changes", async () => {
+  const stored = createPrivateIconResponse("data:image/png;base64,AQID", "A");
+  const fallback = createPrivateIconResponse(null, "B");
+  const remote = createPrivateIconResponse("https://example.test/icon", "C");
+
+  for (const response of [stored, fallback, remote]) {
+    assert.equal(response.headers.get("Cache-Control"), "private, no-store");
+  }
+  assert.equal(stored.headers.get("Content-Type"), "image/png");
+  assert.deepEqual(
+    new Uint8Array(await stored.arrayBuffer()),
+    Uint8Array.of(1, 2, 3),
+  );
+  assert.match(await fallback.text(), />B<\/text>/);
+  assert.equal(remote.status, 307);
+  assert.equal(remote.headers.get("Location"), "https://example.test/icon");
 });
