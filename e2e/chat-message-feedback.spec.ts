@@ -1887,6 +1887,28 @@ test("同じ添付の同時送信は一件だけ保存する", async ({ page }) 
   ).toHaveLength(1);
 });
 
+test("レート制限の期限はDB接続のタイムゾーンに依存しない", async () => {
+  const key = createRateLimitKey("e2e:clock", runId);
+  const deadline = new Date("2030-01-15T12:34:56.789Z");
+  try {
+    await prisma.rateLimitBucket.create({
+      data: { key, count: 1, resetAt: deadline },
+    });
+    await prisma.$transaction(async (tx) => {
+      for (const zone of ["UTC", "Asia/Tokyo", "America/New_York"]) {
+        await tx.$queryRaw`SELECT set_config('TimeZone', ${zone}, true)`;
+        const [row] = await tx.$queryRaw<{ matches: boolean }[]>`
+          SELECT "resetAt" = ${deadline}::timestamptz AS matches
+          FROM "RateLimitBucket" WHERE "key" = ${key}
+        `;
+        expect(row?.matches).toBe(true);
+      }
+    });
+  } finally {
+    await prisma.rateLimitBucket.deleteMany({ where: { key } });
+  }
+});
+
 test("既読APIは双方向のブロックと共通レート制限を適用する", async ({
   page,
 }) => {
