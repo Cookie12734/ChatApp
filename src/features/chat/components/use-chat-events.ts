@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import type { ChatEvent } from "~/server/chat-events";
+import type { ClientChatEvent } from "~/server/chat-events";
 
 export function useChatEvents({
   enabled = true,
@@ -10,7 +10,7 @@ export function useChatEvents({
   onConnectionChange,
 }: {
   enabled?: boolean;
-  onEvent: (event: ChatEvent) => void;
+  onEvent: (event: ClientChatEvent) => void;
   onOpen: () => void;
   onConnectionChange: (connected: boolean) => void;
 }) {
@@ -26,9 +26,9 @@ export function useChatEvents({
     };
     events.onerror = () => handlers.current.onConnectionChange(false);
     events.addEventListener("chat", (event: MessageEvent<string>) => {
-      let payload: ChatEvent;
+      let payload: ClientChatEvent;
       try {
-        payload = JSON.parse(event.data) as ChatEvent;
+        payload = JSON.parse(event.data) as ClientChatEvent;
       } catch {
         return;
       }

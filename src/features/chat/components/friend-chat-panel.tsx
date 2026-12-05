@@ -3606,6 +3606,7 @@ export function FriendChatPanel({
                       </div>
                     )}
                   <ChatComposer
+                    key={serverDraftKey}
                     ref={serverComposerRef}
                     attachments={serverAttachments}
                     attachmentsDisabled={sendServerMessage.isPending}
@@ -3835,6 +3836,7 @@ export function FriendChatPanel({
                             : "フレンドではないため、新しいメッセージは送信できません"}
                       </div>
                       <ChatComposer
+                        key={directDraftKey}
                         ref={directComposerRef}
                         attachments={directAttachments}
                         attachmentsDisabled={sendMessage.isPending}

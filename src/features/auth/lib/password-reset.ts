@@ -1,4 +1,4 @@
-import crypto from "crypto";
+import { createHash, randomBytes } from "node:crypto";
 
 import {
   getPasswordResetIdentifier,
@@ -12,10 +12,20 @@ import { db } from "~/server/db";
 
 const PASSWORD_RESET_EXPIRY_MS = 60 * 60 * 1000;
 
+// The database stores only this verifier; only the email carries the bearer token.
+// Keep its format in sync with the existing-token backfill migration.
+function getStoredResetToken(token: string) {
+  return `reset-sha256:${createHash("sha256").update(token).digest("hex")}`;
+}
+
+function isResetLinkToken(token: unknown): token is string {
+  return typeof token === "string" && /^[0-9a-f]{64}$/.test(token);
+}
+
 export async function createAndSendPasswordResetToken(email: string) {
   const normalizedEmail = normalizeEmailAddress(email);
   const identifier = getPasswordResetIdentifier(normalizedEmail);
-  const token = crypto.randomBytes(32).toString("hex");
+  const token = randomBytes(32).toString("hex");
   const now = new Date();
   const expires = new Date(now.getTime() + PASSWORD_RESET_EXPIRY_MS);
 
@@ -24,7 +34,7 @@ export async function createAndSendPasswordResetToken(email: string) {
       where: { OR: [{ expires: { lte: now } }, { identifier }] },
     }),
     db.verificationToken.create({
-      data: { expires, identifier, token },
+      data: { expires, identifier, token: getStoredResetToken(token) },
     }),
   ]);
 
@@ -32,8 +42,10 @@ export async function createAndSendPasswordResetToken(email: string) {
 }
 
 export async function getPasswordResetTokenStatus(token: string) {
+  if (!isResetLinkToken(token)) return "invalid" as const;
+  const storedToken = getStoredResetToken(token);
   const resetToken = await db.verificationToken.findUnique({
-    where: { token },
+    where: { token: storedToken },
   });
 
   if (!resetToken || !isPasswordResetIdentifier(resetToken.identifier)) {
@@ -41,7 +53,7 @@ export async function getPasswordResetTokenStatus(token: string) {
   }
 
   if (resetToken.expires <= new Date()) {
-    await db.verificationToken.deleteMany({ where: { token } });
+    await db.verificationToken.deleteMany({ where: { token: storedToken } });
     return "expired" as const;
   }
 
@@ -52,8 +64,12 @@ export async function consumePasswordResetToken(
   token: string,
   passwordHash: string,
 ) {
+  if (!isResetLinkToken(token)) {
+    return { success: false as const, reason: "invalid" as const };
+  }
+  const storedToken = getStoredResetToken(token);
   const resetToken = await db.verificationToken.findUnique({
-    where: { token },
+    where: { token: storedToken },
   });
 
   if (!resetToken || !isPasswordResetIdentifier(resetToken.identifier)) {
@@ -63,7 +79,7 @@ export async function consumePasswordResetToken(
   const now = new Date();
 
   if (resetToken.expires <= now) {
-    await db.verificationToken.deleteMany({ where: { token } });
+    await db.verificationToken.deleteMany({ where: { token: storedToken } });
     return { success: false as const, reason: "expired" as const };
   }
 
@@ -82,9 +98,9 @@ export async function consumePasswordResetToken(
   const changed = await db.$transaction(async (transaction) => {
     const claimed = await transaction.verificationToken.deleteMany({
       where: {
-        expires: { gt: now },
+        expires: { gt: new Date() },
         identifier: resetToken.identifier,
-        token,
+        token: storedToken,
       },
     });
 
