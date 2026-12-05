@@ -2,6 +2,7 @@ import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 
 import {
+  activePushSubscriptionWhere,
   DEFAULT_NOTIFICATION_SETTINGS,
   hasValidP256dhLength,
   hasValidPushAuthLength,
@@ -99,11 +100,7 @@ export const notificationRouter = createTRPCRouter({
         await ctx.db.pushSubscription.findFirst({
           where: {
             endpoint: input.endpoint,
-            userId: ctx.session.user.id,
-            OR: [
-              { expirationTime: null },
-              { expirationTime: { gt: new Date() } },
-            ],
+            ...activePushSubscriptionWhere(ctx.session.user.id),
           },
           select: { id: true },
         }),

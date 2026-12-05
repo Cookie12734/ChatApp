@@ -4,9 +4,11 @@ import { after } from "next/server";
 
 import { env } from "~/env";
 import {
+  activePushSubscriptionWhere,
   DEFAULT_NOTIFICATION_SETTINGS,
   getMinutesInTimeZone,
   isNotificationKindEnabled,
+  isValidPushEndpoint,
   isWithinQuietHours,
   type PushNotificationKind,
 } from "~/features/notification/server/notification-policy";
@@ -38,8 +40,8 @@ export function schedulePushNotification(
   after(async () => {
     try {
       await sendPushNotification(...args);
-    } catch (error) {
-      console.error("Failed to deliver scheduled push notification", error);
+    } catch {
+      console.error("Failed to deliver scheduled push notification");
     }
   });
 }
@@ -62,7 +64,7 @@ export async function sendPushNotification(
       where: { userId: input.recipientId },
     }),
     database.pushSubscription.findMany({
-      where: { userId: input.recipientId },
+      where: activePushSubscriptionWhere(input.recipientId),
     }),
   ]);
   const settings = storedSettings ?? DEFAULT_NOTIFICATION_SETTINGS;
@@ -92,6 +94,7 @@ export async function sendPushNotification(
 
   await Promise.all(
     subscriptions.map(async (subscription) => {
+      if (!isValidPushEndpoint(subscription.endpoint)) return;
       try {
         await webPush.sendNotification(
           {
@@ -108,7 +111,7 @@ export async function sendPushNotification(
           },
         );
         delivered += 1;
-        await database.pushSubscription.update({
+        await database.pushSubscription.updateMany({
           where: { id: subscription.id },
           data: { lastUsedAt: new Date() },
         });
@@ -116,10 +119,17 @@ export async function sendPushNotification(
         const statusCode = getPushStatusCode(error);
         if (statusCode === 404 || statusCode === 410) {
           await database.pushSubscription.deleteMany({
-            where: { id: subscription.id },
+            // Keep a subscription refreshed while this delivery was in flight.
+            where: {
+              id: subscription.id,
+              auth: subscription.auth,
+              p256dh: subscription.p256dh,
+              lastUsedAt: subscription.lastUsedAt,
+              expirationTime: subscription.expirationTime,
+            },
           });
         } else {
-          console.error("Failed to send push notification", error);
+          console.error("Failed to send push notification", statusCode);
         }
       }
     }),

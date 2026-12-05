@@ -71,6 +71,13 @@ export function isValidPushEndpoint(endpoint: string) {
   }
 }
 
+export function activePushSubscriptionWhere(userId: string, now = new Date()) {
+  return {
+    userId,
+    OR: [{ expirationTime: null }, { expirationTime: { gt: now } }],
+  };
+}
+
 export function hasValidP256dhLength(value: string) {
   return (
     value.length >= PUSH_P256DH_MIN_LENGTH &&
