@@ -72,6 +72,7 @@ import {
   getMessageSendAttempt,
   type MessageSendAttempt,
 } from "../message-send-attempt";
+import { writeChatDraft } from "../draft-storage";
 import { sortFriendsByLatestMessage } from "../friend-overview";
 import { useMessageViewport } from "~/features/chat/components/use-message-viewport";
 import { matchesFriendSearch } from "~/features/chat/friend-search";
@@ -1907,7 +1908,7 @@ export function FriendChatPanel({
             selectedFriendIdRef.current !== friendId &&
             directDraftKey
           ) {
-            localStorage.setItem(directDraftKey, content);
+            writeChatDraft(directDraftKey, content);
           }
         },
         onSuccess: (savedMessage) => {
@@ -2003,7 +2004,7 @@ export function FriendChatPanel({
             selectedServerChannelIdRef.current !== channelId &&
             serverDraftKey
           ) {
-            localStorage.setItem(serverDraftKey, content);
+            writeChatDraft(serverDraftKey, content);
           }
         },
         onSuccess: (savedMessage) => {

@@ -25,6 +25,7 @@ import {
   useState,
 } from "react";
 
+import { readChatDraft, writeChatDraft } from "~/features/chat/draft-storage";
 import {
   Dialog,
   DialogContent,
@@ -261,9 +262,7 @@ export function GroupDmDialog({
 
   useEffect(() => {
     draftRevision.current += 1;
-    setDraft(
-      draftStorageKey ? (localStorage.getItem(draftStorageKey) ?? "") : "",
-    );
+    setDraft(draftStorageKey ? readChatDraft(draftStorageKey) : "");
     setReplyTo(undefined);
     setAttachments([]);
     setUrlDraft("");
@@ -283,8 +282,7 @@ export function GroupDmDialog({
     draftRevision.current += 1;
     setDraft(value);
     if (!draftStorageKey) return;
-    if (value) localStorage.setItem(draftStorageKey, value);
-    else localStorage.removeItem(draftStorageKey);
+    writeChatDraft(draftStorageKey, value);
   };
 
   const attachmentsDisabled =
@@ -377,7 +375,7 @@ export function GroupDmDialog({
             setDraft("");
             setReplyTo(undefined);
             setAttachments([]);
-            if (targetKey) localStorage.removeItem(targetKey);
+            if (targetKey) writeChatDraft(targetKey, "");
           }
           void utils.group.getConversation.invalidate({ groupId });
           void utils.group.list.invalidate();
