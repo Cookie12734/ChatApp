@@ -13,6 +13,7 @@ import {
 import { DropdownMenu } from "radix-ui";
 import {
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type ChangeEvent,
@@ -36,6 +37,8 @@ export type MessageAttachmentPickerProps = {
   attachments: PendingAttachment[];
   children: ReactNode;
   disabled?: boolean;
+  isUploading: boolean;
+  onUploadingChange: (uploading: boolean) => void;
   onChange: (attachments: PendingAttachment[]) => void;
   onError: (message: string) => void;
 };
@@ -71,6 +74,8 @@ export function MessageAttachmentPicker({
   attachments,
   children,
   disabled = false,
+  isUploading,
+  onUploadingChange,
   onChange,
   onError,
 }: MessageAttachmentPickerProps) {
@@ -80,7 +85,10 @@ export function MessageAttachmentPicker({
   const helperId = useId();
   const urlInputId = useId();
   const [error, setError] = useState<string>();
-  const [isUploading, setIsUploading] = useState(false);
+  // This picker is keyed to its conversation. A late result must never
+  // update the parent's attachment list after the composer is replaced.
+  const request = useRef<AbortController | null>(null);
+  useLayoutEffect(() => () => request.current?.abort(), []);
   const [isUrlInvalid, setIsUrlInvalid] = useState(false);
   const [urlDraft, setUrlDraft] = useState("");
   const [showUrlInput, setShowUrlInput] = useState(false);
@@ -96,7 +104,7 @@ export function MessageAttachmentPicker({
   const uploadFiles = async (event: ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(event.currentTarget.files ?? []);
     event.currentTarget.value = "";
-    if (files.length === 0 || disabled || isUploading) return;
+    if (files.length === 0 || disabled || request.current) return;
 
     const availableSlots = MAX_ATTACHMENTS - attachments.length;
     if (files.length > availableSlots) {
@@ -108,7 +116,9 @@ export function MessageAttachmentPicker({
 
     setError(undefined);
     setIsUrlInvalid(false);
-    setIsUploading(true);
+    const controller = new AbortController();
+    request.current = controller;
+    onUploadingChange(true);
     const uploaded: PendingAttachment[] = [];
     try {
       for (const file of files) {
@@ -118,6 +128,7 @@ export function MessageAttachmentPicker({
           const response = await fetch("/api/attachments", {
             body: formData,
             method: "POST",
+            signal: controller.signal,
           });
           uploaded.push(
             await getUploadedAttachment(
@@ -126,6 +137,7 @@ export function MessageAttachmentPicker({
             ),
           );
         } catch (uploadError) {
+          if (controller.signal.aborted) return;
           reportError(
             uploadError instanceof Error
               ? uploadError.message
@@ -133,14 +145,17 @@ export function MessageAttachmentPicker({
           );
         }
       }
-      if (uploaded.length > 0) onChange([...attachments, ...uploaded]);
+      if (!controller.signal.aborted && uploaded.length > 0) {
+        onChange([...attachments, ...uploaded]);
+      }
     } finally {
-      setIsUploading(false);
+      request.current = null;
+      if (!controller.signal.aborted) onUploadingChange(false);
     }
   };
 
   const addUrl = async () => {
-    if (disabled || isUploading || atLimit) return;
+    if (disabled || request.current || atLimit) return;
     const value = urlDraft.trim();
     let url: URL;
     try {
@@ -156,17 +171,21 @@ export function MessageAttachmentPicker({
 
     setError(undefined);
     setIsUrlInvalid(false);
-    setIsUploading(true);
+    const controller = new AbortController();
+    request.current = controller;
+    onUploadingChange(true);
     try {
       const response = await fetch("/api/attachments", {
         body: JSON.stringify({ url: url.href }),
         headers: { "Content-Type": "application/json" },
         method: "POST",
+        signal: controller.signal,
       });
       const attachment = await getUploadedAttachment(
         response,
         "URLカードを追加できませんでした。URLを確認して、もう一度お試しください。",
       );
+      if (controller.signal.aborted) return;
       onChange([...attachments, attachment]);
       setUrlDraft("");
       urlInputRef.current?.form
@@ -174,6 +193,7 @@ export function MessageAttachmentPicker({
         ?.focus();
       setShowUrlInput(false);
     } catch (uploadError) {
+      if (controller.signal.aborted) return;
       reportError(
         uploadError instanceof Error
           ? uploadError.message
@@ -181,7 +201,8 @@ export function MessageAttachmentPicker({
         true,
       );
     } finally {
-      setIsUploading(false);
+      request.current = null;
+      if (!controller.signal.aborted) onUploadingChange(false);
     }
   };
 

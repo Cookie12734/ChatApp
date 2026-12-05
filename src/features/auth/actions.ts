@@ -160,7 +160,7 @@ export async function signInWithCredentials(
 
   if (!parsed.success) {
     return {
-      error: parsed.error.errors[0]?.message ?? "入力内容を確認してください",
+      error: parsed.error.issues[0]?.message ?? "入力内容を確認してください",
     };
   }
 
@@ -286,7 +286,7 @@ export async function signUp(
 
   if (!parsed.success) {
     return {
-      error: parsed.error.errors[0]?.message ?? "入力内容を確認してください",
+      error: parsed.error.issues[0]?.message ?? "入力内容を確認してください",
     };
   }
 
@@ -531,7 +531,7 @@ export async function resetPassword(
 
   if (!parsed.success) {
     return {
-      error: parsed.error.errors[0]?.message ?? "入力内容を確認してください",
+      error: parsed.error.issues[0]?.message ?? "入力内容を確認してください",
     };
   }
 

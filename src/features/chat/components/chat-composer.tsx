@@ -62,7 +62,11 @@ const ChatComposerBase = forwardRef<ChatComposerHandle, ChatComposerProps>(
     ref,
   ) {
     const [value, setValue] = useState("");
-    const hasAttachments = attachments.length > 0;
+    const [isUploading, setIsUploading] = useState(false);
+    const canSubmit =
+      !disabled &&
+      !isUploading &&
+      (Boolean(value.trim()) || attachments.length > 0);
     const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const pendingSaveRef = useRef<PendingDraftSave | null>(null);
 
@@ -125,7 +129,7 @@ const ChatComposerBase = forwardRef<ChatComposerHandle, ChatComposerProps>(
         noValidate
         onSubmit={(event) => {
           event.preventDefault();
-          if (disabled || (!value.trim() && !hasAttachments)) return;
+          if (!canSubmit) return;
           onSubmit(value);
         }}
         className={`border-connect-ink/15 bg-connect-paper focus-within:border-connect-action min-w-0 border px-2 py-1.5 ${hasReply ? "rounded-b-md" : "rounded-md"}`}
@@ -133,6 +137,8 @@ const ChatComposerBase = forwardRef<ChatComposerHandle, ChatComposerProps>(
         <MessageAttachmentPicker
           attachments={attachments}
           disabled={disabled || attachmentsDisabled}
+          isUploading={isUploading}
+          onUploadingChange={setIsUploading}
           onChange={onAttachmentsChange}
           onError={onAttachmentError}
         >
@@ -158,7 +164,7 @@ const ChatComposerBase = forwardRef<ChatComposerHandle, ChatComposerProps>(
           />
           <button
             type="submit"
-            disabled={disabled || (!value.trim() && !hasAttachments)}
+            disabled={!canSubmit}
             className="bg-connect-ink text-connect-paper hover:bg-connect-ink-2 focus-visible:outline-connect-action flex size-11 shrink-0 items-center justify-center rounded-md transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
             aria-label="送信"
           >

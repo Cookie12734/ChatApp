@@ -633,6 +633,20 @@ test.beforeAll(async () => {
   });
 });
 
+test.beforeEach(async () => {
+  // The synthetic accounts are shared across cases. Reset only their SSE
+  // request buckets so this case's reconnects cannot inherit earlier traffic.
+  await prisma.rateLimitBucket.deleteMany({
+    where: {
+      key: {
+        in: [ownerId, memberId].map((id) =>
+          createRateLimitKey("chat:sse:user", id),
+        ),
+      },
+    },
+  });
+});
+
 test.afterAll(async () => {
   if (chatEventIds.length > 0) {
     await prisma.chatEvent.deleteMany({ where: { id: { in: chatEventIds } } });
@@ -865,6 +879,13 @@ for (const kind of ["direct", "server"] as const) {
         exact: true,
       });
       await expect(trigger).toBeDisabled();
+      const draftInput = page.locator("textarea[data-chat-input]");
+      await draftInput.fill("添付を待つ下書き");
+      await expect(
+        page.getByRole("button", { name: "送信", exact: true }),
+      ).toBeDisabled();
+      await draftInput.press("Enter");
+      await expect(draftInput).toHaveValue("添付を待つ下書き");
       await expect(
         page.getByLabel("ファイルを追加", { exact: true }),
       ).toBeDisabled();
@@ -1116,15 +1137,21 @@ test("送信待ちのメッセージを灰色で即時表示する", async ({ pa
 });
 
 test("スクロール中の新着件数と未読線を表示する", async ({ page }) => {
+  // Keep compact, grouped messages far enough from the bottom for this test.
+  await page.setViewportSize({ width: 1280, height: 540 });
   await login(page);
   const viewport = page.locator("[data-chat-viewport]");
+  // Composer readiness does not imply the conversation query has finished.
+  await expect(
+    viewport.getByText("履歴メッセージ 36", { exact: true }),
+  ).toBeVisible({ timeout: 15_000 });
   await expect
     .poll(() =>
       viewport.evaluate(
-        (element) => element.scrollHeight > element.clientHeight,
+        ({ scrollHeight, clientHeight }) => scrollHeight - clientHeight,
       ),
     )
-    .toBe(true);
+    .toBeGreaterThan(48);
   await viewport.evaluate((element) => {
     element.scrollTop = 0;
     element.dispatchEvent(new Event("scroll", { bubbles: true }));
@@ -2379,48 +2406,33 @@ test("添付の完了前にグループを切り替えても別の会話へ追�
       },
     },
   });
-  let releaseUpload!: () => void;
-  let requestStarted!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    releaseUpload = resolve;
-  });
-  const started = new Promise<void>((resolve) => {
-    requestStarted = resolve;
-  });
   try {
     await login(page);
     const dialog = await openGroup(page);
     await dialog
       .getByRole("button", { name: new RegExp(`audit-group-${runId}`) })
       .click();
-    await page.route("**/api/attachments", async (route) => {
-      requestStarted();
-      await gate;
-      await route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({
-          attachment: {
-            id: "late-private-file",
-            fileName: "private.pdf",
-            kind: "PDF",
-            mimeType: "application/pdf",
-            size: 10,
-            url: "/api/attachments/late-private-file",
-          },
-        }),
-      });
-    });
+    // Do not release this upload. Leaving the draft must cancel it.
+    await page.route("**/api/attachments", () => undefined);
+    const started = page.waitForRequest("**/api/attachments");
     await dialog.locator('input[type="file"]').setInputFiles({
       name: "private.pdf",
       mimeType: "application/pdf",
       buffer: Buffer.from("%PDF-1.7"),
     });
-    await started;
+    const upload = await started;
+    const cancelled = page.waitForEvent("requestfailed", {
+      predicate: (request) => request === upload,
+    });
+    const pendingInput = dialog.getByPlaceholder("グループへメッセージ");
+    await pendingInput.fill("添付の準備中");
+    await expect(
+      dialog.getByRole("button", { name: "送信", exact: true }),
+    ).toBeDisabled();
+    await pendingInput.press("Enter");
+    await expect(pendingInput).toHaveValue("添付の準備中");
     await dialog.getByRole("button", { name: new RegExp(other.name!) }).click();
-    const response = page.waitForResponse("**/api/attachments");
-    releaseUpload();
-    await (await response).finished();
+    await cancelled;
     await expect(
       dialog.getByRole("heading", { name: other.name!, exact: true }),
     ).toBeVisible();
@@ -2439,8 +2451,14 @@ test("添付の完了前にグループを切り替えても別の会話へ追�
         prisma.groupMessage.count({ where: { groupId: other.id, content } }),
       )
       .toBe(1);
+    await dialog
+      .getByRole("button", { name: new RegExp(`audit-group-${runId}`) })
+      .click();
+    await expect(pendingInput).toHaveValue("添付の準備中");
+    await expect(dialog.getByText("private.pdf", { exact: true })).toHaveCount(
+      0,
+    );
   } finally {
-    releaseUpload();
     await page.unroute("**/api/attachments");
     await prisma.groupConversation.deleteMany({ where: { id: other.id } });
   }
@@ -2682,6 +2700,46 @@ test("グループを100件以上読み込み古い会話も両方の一覧か�
     }
   } finally {
     await prisma.groupConversation.deleteMany({ where: { id: { in: ids } } });
+  }
+});
+
+test("チャンネルを切り替えたら前の会話のURL添付をキャンセルする", async ({
+  page,
+}) => {
+  const target = await prisma.serverChannel.create({
+    data: { serverId, name: `upload-switch-${runId}` },
+  });
+  try {
+    await login(page);
+    // Hold the request; only navigation in the app should cancel it.
+    await page.route("**/api/attachments", () => undefined);
+    await page.getByRole("button", { name: "添付を追加", exact: true }).click();
+    await page.getByRole("menuitem", { name: "URLカードを追加" }).click();
+    const url = page.getByLabel("HTTPS URL");
+    await url.fill("https://example.com/old-draft");
+    const started = page.waitForRequest("**/api/attachments");
+    await url.press("Enter");
+    const upload = await started;
+    const cancelled = page.waitForEvent("requestfailed", {
+      predicate: (request) => request === upload,
+    });
+    await page.getByRole("button", { name: target.name, exact: true }).click();
+    // Do not release the old upload first: changing conversations must cancel
+    // it and leave the new composer fully usable, even on a slow connection.
+    await cancelled;
+    await expect(
+      page.getByRole("button", { name: "添付を追加" }),
+    ).toBeEnabled();
+    await expect(page.getByLabel("HTTPS URL")).toHaveCount(0);
+    await expect(
+      page.getByRole("list", { name: "選択済みの添付" }),
+    ).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "送信", exact: true }),
+    ).toBeDisabled();
+  } finally {
+    await page.unroute("**/api/attachments");
+    await prisma.serverChannel.deleteMany({ where: { id: target.id } });
   }
 });
 

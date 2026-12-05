@@ -1,7 +1,6 @@
 import { auth, uncachedAuth } from "~/features/auth";
 import {
   canOpenChatEventConnection,
-  canReceiveChatEvent,
   subscribeToChatEvents,
 } from "~/server/chat-events";
 import { db } from "~/server/db";
@@ -119,7 +118,6 @@ export async function GET(request: Request) {
       };
       const unsubscribe = subscribeToChatEvents(db, {
         listener(event) {
-          if (!canReceiveChatEvent(event, userId, serverIds)) return;
           enqueue(`event: chat\ndata: ${JSON.stringify(event)}\n\n`);
         },
         serverIds,

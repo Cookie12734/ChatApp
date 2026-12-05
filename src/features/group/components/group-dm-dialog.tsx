@@ -19,6 +19,7 @@ import {
   type FormEvent,
   type ReactNode,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -130,6 +131,7 @@ export function GroupDmDialog({
     [groups.data],
   );
   const draftRevision = useRef(0);
+  const uploadRequest = useRef<AbortController | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const focusDraftAfterMenu = useRef(false);
   const sendAttempts = useRef(new Map<string, MessageSendAttempt>());
@@ -268,6 +270,15 @@ export function GroupDmDialog({
     setShowUrlInput(false);
   }, [draftStorageKey]);
 
+  useLayoutEffect(() => {
+    setIsUploading(false);
+    return () => {
+      const request = uploadRequest.current;
+      uploadRequest.current = null;
+      request?.abort();
+    };
+  }, [draftStorageKey, open]);
+
   const updateDraft = (value: string) => {
     draftRevision.current += 1;
     setDraft(value);
@@ -276,64 +287,57 @@ export function GroupDmDialog({
     else localStorage.removeItem(draftStorageKey);
   };
 
-  const uploadFile = async (file: File) => {
-    const targetDraftKey = draftStorageKey;
-    if (!targetDraftKey) return;
+  const attachmentsDisabled =
+    isUploading || sendMessage.isPending || attachments.length >= 4;
+
+  const uploadAttachment = async (
+    kind: "file" | "url",
+    value: File | string,
+  ) => {
+    if (
+      !open ||
+      !draftStorageKey ||
+      attachmentsDisabled ||
+      uploadRequest.current
+    ) {
+      return;
+    }
+    const request = new AbortController();
+    uploadRequest.current = request;
     setMessage(undefined);
     setIsUploading(true);
+    const failureMessage =
+      kind === "url" ? "URLを追加できませんでした" : "添付できませんでした";
     try {
       const formData = new FormData();
-      formData.set("file", file);
+      formData.set(kind, value);
       const response = await fetch("/api/attachments", {
         body: formData,
         method: "POST",
+        signal: request.signal,
       });
       const result = (await response.json()) as {
         attachment?: PendingAttachment;
         message?: string;
       };
-      if (activeDraftKeyRef.current !== targetDraftKey) return;
+      if (uploadRequest.current !== request) return;
       if (!response.ok || !result.attachment) {
-        throw new Error(result.message ?? "添付できませんでした");
+        throw new Error(result.message ?? failureMessage);
       }
-      setAttachments((current) => [...current, result.attachment!].slice(0, 4));
+      const attachment = result.attachment;
+      setAttachments((current) => [...current, attachment].slice(0, 4));
+      if (kind === "url") {
+        setUrlDraft("");
+        setShowUrlInput(false);
+      }
     } catch (error) {
-      if (activeDraftKeyRef.current !== targetDraftKey) return;
-      setMessage(
-        error instanceof Error ? error.message : "添付できませんでした",
-      );
+      if (uploadRequest.current !== request) return;
+      setMessage(error instanceof Error ? error.message : failureMessage);
     } finally {
-      setIsUploading(false);
-    }
-  };
-
-  const addUrl = async () => {
-    const targetDraftKey = draftStorageKey;
-    if (!urlDraft.trim() || !targetDraftKey) return;
-    setIsUploading(true);
-    try {
-      const formData = new FormData();
-      formData.set("url", urlDraft.trim());
-      const response = await fetch("/api/attachments", {
-        body: formData,
-        method: "POST",
-      });
-      const result = (await response.json()) as {
-        attachment?: PendingAttachment;
-        message?: string;
-      };
-      if (activeDraftKeyRef.current !== targetDraftKey) return;
-      if (!response.ok || !result.attachment) throw new Error(result.message);
-      setAttachments((current) => [...current, result.attachment!].slice(0, 4));
-      setUrlDraft("");
-      setShowUrlInput(false);
-    } catch (error) {
-      if (activeDraftKeyRef.current !== targetDraftKey) return;
-      setMessage(
-        error instanceof Error ? error.message : "URLを追加できませんでした",
-      );
-    } finally {
-      setIsUploading(false);
+      if (uploadRequest.current === request) {
+        uploadRequest.current = null;
+        setIsUploading(false);
+      }
     }
   };
 
@@ -341,6 +345,7 @@ export function GroupDmDialog({
     event.preventDefault();
     if (
       !selectedGroupId ||
+      isUploading ||
       sendMessage.isPending ||
       (!draft.trim() && attachments.length === 0)
     )
@@ -849,7 +854,10 @@ export function GroupDmDialog({
                     />
                     <button
                       type="button"
-                      onClick={() => void addUrl()}
+                      disabled={attachmentsDisabled || !urlDraft.trim()}
+                      onClick={() =>
+                        void uploadAttachment("url", urlDraft.trim())
+                      }
                       className="bg-connect-action text-connect-surface min-h-10 rounded-md px-3 text-sm font-bold"
                     >
                       追加
@@ -873,16 +881,17 @@ export function GroupDmDialog({
                       type="file"
                       accept="image/png,image/jpeg,image/gif,image/webp,application/pdf"
                       className="sr-only"
-                      disabled={isUploading || attachments.length >= 4}
+                      disabled={attachmentsDisabled}
                       onChange={(event) => {
                         const file = event.target.files?.[0];
-                        if (file) void uploadFile(file);
+                        if (file) void uploadAttachment("file", file);
                         event.currentTarget.value = "";
                       }}
                     />
                   </label>
                   <button
                     type="button"
+                    disabled={attachmentsDisabled}
                     onClick={() => setShowUrlInput((value) => !value)}
                     className="hover:bg-connect-highlight flex h-10 w-10 shrink-0 items-center justify-center rounded-md"
                     aria-label="URLカード"
@@ -913,6 +922,7 @@ export function GroupDmDialog({
                   <button
                     type="submit"
                     disabled={
+                      isUploading ||
                       sendMessage.isPending ||
                       (!draft.trim() && attachments.length === 0)
                     }
