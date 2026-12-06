@@ -11,11 +11,7 @@ import {
   type RateLimitRule,
 } from "~/server/rate-limit-policy";
 import { db } from "~/server/db";
-
-type RateLimitBucketRow = {
-  count: number;
-  resetAt: Date;
-};
+import { incrementRateLimitBucket } from "./rate-limit-bucket";
 
 const CLEANUP_INTERVAL_MS = 60 * 60 * 1000;
 const EXPIRED_BUCKET_RETENTION_MS = 24 * 60 * 60 * 1000;
@@ -40,26 +36,7 @@ async function enforceRateLimit(rule: RateLimitRule) {
   const now = Date.now();
   const resetAt = new Date(now + rule.windowMs);
   const key = createRateLimitKey(rule.scope, rule.subject);
-  const rows = await db.$queryRaw<RateLimitBucketRow[]>(Prisma.sql`
-    INSERT INTO "RateLimitBucket" ("key", "count", "resetAt", "updatedAt")
-    VALUES (${key}, 1, ${resetAt}, CURRENT_TIMESTAMP)
-    ON CONFLICT ("key") DO UPDATE SET
-      "count" = CASE
-        WHEN "RateLimitBucket"."resetAt" <= CURRENT_TIMESTAMP THEN 1
-        ELSE "RateLimitBucket"."count" + 1
-      END,
-      "resetAt" = CASE
-        WHEN "RateLimitBucket"."resetAt" <= CURRENT_TIMESTAMP THEN EXCLUDED."resetAt"
-        ELSE "RateLimitBucket"."resetAt"
-      END,
-      "updatedAt" = CURRENT_TIMESTAMP
-    RETURNING "count", "resetAt"
-  `);
-  const bucket = rows[0];
-
-  if (!bucket) {
-    throw new Error("Rate limit bucket was not returned");
-  }
+  const bucket = await incrementRateLimitBucket(db, key, resetAt);
 
   await cleanupExpiredBuckets(now);
 

@@ -2029,12 +2029,12 @@ test("既読APIは双方向のブロックと共通レート制限を適用す�
     }
   }
   const key = createRateLimitKey("chat:read:user", ownerId);
-  const limit = { count: 120, resetAt: new Date(Date.now() + 60000) };
-  await prisma.rateLimitBucket.upsert({
-    where: { key },
-    create: { key, ...limit },
-    update: limit,
-  });
+  // Seed the same session-local wall time as the application's SQL writer.
+  await prisma.$executeRaw`
+    INSERT INTO "RateLimitBucket" ("key", "count", "resetAt", "updatedAt")
+    VALUES (${key}, 120, CURRENT_TIMESTAMP + INTERVAL '1 minute', CURRENT_TIMESTAMP)
+    ON CONFLICT ("key") DO UPDATE SET "count" = 120, "resetAt" = EXCLUDED."resetAt"
+  `;
   try {
     await expect(
       client.chat.markConversationRead.mutate(input),

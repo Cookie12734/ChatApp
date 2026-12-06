@@ -14,6 +14,7 @@ import {
   getSignupRateLimitRules,
   getVerificationEmailRateLimitRules,
 } from "../features/auth/lib/credential-policy.ts";
+import * as rateLimitBucket from "./rate-limit-bucket.ts";
 import * as rateLimitPolicy from "./rate-limit-policy.ts";
 
 const require = createRequire(import.meta.url);
@@ -22,6 +23,7 @@ const { createRateLimitKey, RateLimitExceededError } = rateLimitPolicy;
 function loadRateLimiter(database) {
   const dependencies = {
     "next/headers": {},
+    "./rate-limit-bucket": rateLimitBucket,
     "@prisma/client": { Prisma },
     "~/env": { env: {} },
     "~/server/rate-limit-policy": rateLimitPolicy,
