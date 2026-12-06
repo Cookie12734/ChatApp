@@ -179,17 +179,29 @@ export function GroupDmDialog({
     onError: (error) => setMessage(error.message),
   });
 
+  const pageError = conversation.isFetchNextPageError
+    ? conversation.error
+    : null;
+  const status = pageError?.data?.httpStatus;
+  const canRetryPage = Boolean(
+    pageError &&
+    (status === 408 ||
+      status === 429 ||
+      (status !== undefined && status >= 500 && status < 600) ||
+      (!pageError.data &&
+        pageError instanceof Error &&
+        pageError.cause instanceof TypeError)),
+  );
+  const visiblePages =
+    !conversation.isError || canRetryPage
+      ? conversation.data?.pages
+      : undefined;
   const selectedGroup =
     groupList.find(({ id }) => id === selectedGroupId) ??
-    (!conversation.isError ? conversation.data?.pages[0]?.group : undefined);
+    visiblePages?.[0]?.group;
   const messages = useMemo(
-    () =>
-      !conversation.isError
-        ? [...(conversation.data?.pages ?? [])]
-            .reverse()
-            .flatMap((page) => page.messages)
-        : [],
-    [conversation.data?.pages, conversation.isError],
+    () => [...(visiblePages ?? [])].reverse().flatMap((page) => page.messages),
+    [visiblePages],
   );
   const viewport = useMessageViewport({
     conversationKey: open ? (selectedGroupId ?? null) : null,
@@ -201,7 +213,7 @@ export function GroupDmDialog({
     containerRef: viewport.containerRef,
     conversationKey: selectedGroupId ?? null,
     pageCount: conversation.data?.pages.length ?? 0,
-    hasNextPage: conversation.hasNextPage,
+    hasNextPage: Boolean(visiblePages && conversation.hasNextPage),
     isFetching: conversation.isFetching,
     fetchNextPage: () => conversation.fetchNextPage(),
   });
@@ -563,13 +575,15 @@ export function GroupDmDialog({
               onTouchMove={history.handleTouchMove}
               className="chat-scrollbar min-h-0 flex-1 overflow-y-auto px-4 py-4"
             >
-              {conversation.hasNextPage && (
+              {visiblePages && conversation.hasNextPage && (
                 <button
                   type="button"
                   onClick={() => void history.loadOlder()}
                   className="border-connect-ink/15 bg-connect-surface mx-auto mb-4 block min-h-10 rounded-md border px-3 text-sm font-semibold"
                 >
-                  過去のメッセージ
+                  {canRetryPage
+                    ? "読み込めませんでした。再試行"
+                    : "過去のメッセージ"}
                 </button>
               )}
               <div className="space-y-2">

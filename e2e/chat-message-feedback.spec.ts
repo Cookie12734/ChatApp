@@ -1329,6 +1329,92 @@ test("グループDMの過去ログと相手の新着が時系列で表示され
   expect(historyRequests).toBe(0);
 });
 
+test("グループ履歴の次ページが一時失敗しても同じ位置から再試行できる", async ({
+  page,
+}) => {
+  await login(page);
+  const dialog = await openGroup(page);
+  const viewport = dialog.locator("[data-group-chat-viewport]");
+  const articles = viewport.locator("article");
+  const older = dialog.getByRole("button", {
+    name: "過去のメッセージ",
+    exact: true,
+  });
+  await expect(articles).toHaveCount(25);
+  await older.click();
+  await expect(articles).toHaveCount(50);
+  const savedRows = await articles.allTextContents();
+  let unavailable = false;
+  let failNextPage = true;
+  const failedCursors: string[] = [];
+  const retryCursors: string[] = [];
+  await page.route("**/api/trpc/**group.getConversation**", async (route) => {
+    const url = new URL(route.request().url());
+    const ops = url.pathname.split("/").at(-1)!.split(",");
+    const input = JSON.parse(url.searchParams.get("input")!) as Record<
+      string,
+      { json: { cursor?: string } }
+    >;
+    const cursor = input[ops.indexOf("group.getConversation")]?.json.cursor;
+    if (!cursor) return route.continue();
+    if (unavailable) {
+      return route.fulfill({
+        status: 404,
+        json: {
+          error: {
+            json: {
+              message: "Group unavailable",
+              code: -32004,
+              data: { code: "NOT_FOUND", httpStatus: 404 },
+            },
+          },
+        },
+      });
+    }
+    if (failNextPage) {
+      failedCursors.push(cursor);
+      return route.abort("connectionreset");
+    }
+    retryCursors.push(cursor);
+    return route.continue();
+  });
+  const anchor = await viewport.evaluate((el) => {
+    el.scrollTop = 0;
+    return el.querySelector("article")!.getBoundingClientRect().top;
+  });
+  await older.press("Enter");
+  const retry = dialog.getByRole("button", {
+    name: "読み込めませんでした。再試行",
+  });
+  // The normal query policy retries transport errors before offering manual retry.
+  await expect(retry).toBeVisible({ timeout: 15000 });
+  await expect(articles).toHaveText(savedRows);
+  const firstRow = articles.filter({ hasText: savedRows[0]! });
+  const anchorOffset = async () =>
+    Math.abs(
+      (await firstRow.evaluate((el) => el.getBoundingClientRect().top)) -
+        anchor,
+    );
+  expect(await anchorOffset()).toBeLessThan(2);
+  expect(failedCursors.length).toBeGreaterThan(0);
+  expect(new Set(failedCursors).size).toBe(1);
+
+  failNextPage = false;
+  await retry.press("Enter");
+  await expect(articles).toHaveCount(75);
+  expect((await articles.allTextContents()).slice(-50)).toEqual(savedRows);
+  await expect.poll(anchorOffset).toBeLessThan(2);
+  expect(retryCursors).toEqual([failedCursors[0]]);
+  await expect(retry).toHaveCount(0);
+
+  // An unavailable conversation must not keep displaying cached message text.
+  unavailable = true;
+  await older.click();
+  await expect(articles).toHaveCount(0);
+  await expect(retry).toHaveCount(0);
+  await expect(older).toHaveCount(0);
+});
+
 test("SSE接続を60秒以上維持し、会話の定期再取得なしでチャンネル変更を取得する", async ({
   page,
 }) => {
