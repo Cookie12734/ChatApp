@@ -11,6 +11,7 @@ import {
   useState,
 } from "react";
 
+import { readChatDraft, writeChatDraft } from "../draft-storage";
 import {
   MessageAttachmentPicker,
   type PendingAttachment,
@@ -39,11 +40,6 @@ type PendingDraftSave = {
   key: string;
   value: string;
 };
-
-function persistDraft({ key, value }: PendingDraftSave) {
-  if (value) localStorage.setItem(key, value);
-  else localStorage.removeItem(key);
-}
 
 const ChatComposerBase = forwardRef<ChatComposerHandle, ChatComposerProps>(
   function ChatComposer(
@@ -78,20 +74,23 @@ const ChatComposerBase = forwardRef<ChatComposerHandle, ChatComposerProps>(
 
     const flushPendingSave = useCallback(() => {
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-      if (pendingSaveRef.current) persistDraft(pendingSaveRef.current);
+      if (pendingSaveRef.current)
+        writeChatDraft(
+          pendingSaveRef.current.key,
+          pendingSaveRef.current.value,
+        );
       saveTimerRef.current = null;
       pendingSaveRef.current = null;
     }, []);
 
-    const scheduleSave = useCallback((key: string, nextValue: string) => {
-      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-      pendingSaveRef.current = { key, value: nextValue };
-      saveTimerRef.current = setTimeout(() => {
-        if (pendingSaveRef.current) persistDraft(pendingSaveRef.current);
-        saveTimerRef.current = null;
-        pendingSaveRef.current = null;
-      }, 400);
-    }, []);
+    const scheduleSave = useCallback(
+      (key: string, nextValue: string) => {
+        if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+        pendingSaveRef.current = { key, value: nextValue };
+        saveTimerRef.current = setTimeout(flushPendingSave, 400);
+      },
+      [flushPendingSave],
+    );
 
     const updateValue = useCallback(
       (nextValue: string) => {
@@ -104,7 +103,7 @@ const ChatComposerBase = forwardRef<ChatComposerHandle, ChatComposerProps>(
 
     useEffect(() => {
       flushPendingSave();
-      setValue(storageKey ? (localStorage.getItem(storageKey) ?? "") : "");
+      setValue(storageKey ? readChatDraft(storageKey) : "");
 
       return flushPendingSave;
     }, [flushPendingSave, storageKey]);
@@ -114,7 +113,7 @@ const ChatComposerBase = forwardRef<ChatComposerHandle, ChatComposerProps>(
       () => ({
         clear: () => {
           cancelPendingSave();
-          if (storageKey) localStorage.removeItem(storageKey);
+          if (storageKey) writeChatDraft(storageKey, "");
           setValue("");
         },
         getValue: () => value,

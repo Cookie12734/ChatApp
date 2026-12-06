@@ -3139,6 +3139,75 @@ test("候補取得後に相手の話題が変わった場合はマッチを確�
   }
 });
 
+for (const kind of ["direct", "server", "group"] as const) {
+  test(`${kind}は下書きストレージが使えない端末でも送信できる`, async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      const storage = window.localStorage;
+      Object.defineProperty(window, "localStorage", {
+        value: new Proxy(storage, {
+          get(target, property) {
+            if (property === "getItem")
+              return (key: string) => {
+                if (key.startsWith("connect:draft:"))
+                  throw new DOMException("draft read blocked", "SecurityError");
+                return target.getItem(key);
+              };
+            if (property === "setItem")
+              return (key: string, value: string) => {
+                if (key.startsWith("connect:draft:")) {
+                  document.documentElement.dataset.failedDraftSave = value;
+                  throw new DOMException(
+                    "draft storage full",
+                    "QuotaExceededError",
+                  );
+                }
+                target.setItem(key, value);
+              };
+            if (property === "removeItem")
+              return (key: string) => {
+                if (key.startsWith("connect:draft:"))
+                  throw new DOMException(
+                    "draft removal blocked",
+                    "SecurityError",
+                  );
+                target.removeItem(key);
+              };
+            if (property === "key") return target.key.bind(target);
+            if (property === "clear") return target.clear.bind(target);
+            return Reflect.get(target, property, target) as unknown;
+          },
+        }),
+      });
+    });
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    if (kind === "group") await login(page);
+    else await openAttachmentConversation(page, kind);
+    const container = kind === "group" ? await openGroup(page) : page;
+    const input = container.locator("textarea[data-chat-input]");
+    const content = `storage-unavailable-${kind}-${runId}`;
+    await input.fill(content);
+    await expect(page.locator("html")).toHaveAttribute(
+      "data-failed-draft-save",
+      content,
+    );
+    await expect(input).toHaveValue(content);
+    await input.press("Enter");
+    await expect
+      .poll(() => {
+        const where = { senderId: ownerId, content };
+        if (kind === "direct") return prisma.directMessage.count({ where });
+        if (kind === "server") return prisma.serverMessage.count({ where });
+        return prisma.groupMessage.count({ where });
+      })
+      .toBe(1);
+    await expect(input).toHaveValue("");
+    expect(errors).toEqual([]);
+  });
+}
+
 test("プロフィールアイコンからブロックしてメッセージとマッチングを除外する", async ({
   page,
 }) => {
