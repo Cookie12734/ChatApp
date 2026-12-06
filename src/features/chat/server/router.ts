@@ -2070,8 +2070,14 @@ export const chatRouter = createTRPCRouter({
                 userId: currentUserId,
                 message: {
                   OR: [
-                    { receiverId: currentUserId },
-                    { senderId: currentUserId },
+                    {
+                      receiverId: currentUserId,
+                      senderId: { notIn: [...blockedPeerIds] },
+                    },
+                    {
+                      senderId: currentUserId,
+                      receiverId: { notIn: [...blockedPeerIds] },
+                    },
                   ],
                 },
               },
@@ -2133,28 +2139,20 @@ export const chatRouter = createTRPCRouter({
       ]);
 
       const items = [
-        ...direct
-          .filter(({ message }) => {
-            const peerId =
+        ...direct.map(({ createdAt: savedAt, message }) => ({
+          content: message.content,
+          context: {
+            friendId:
               message.senderId === currentUserId
                 ? message.receiverId
-                : message.senderId;
-            return !blockedPeerIds.has(peerId);
-          })
-          .map(({ createdAt: savedAt, message }) => ({
-            content: message.content,
-            context: {
-              friendId:
-                message.senderId === currentUserId
-                  ? message.receiverId
-                  : message.senderId,
-            },
-            createdAt: message.createdAt,
-            id: message.id,
-            kind: "DIRECT" as const,
-            savedAt,
-            sender: addProfileImageUrl(message.sender),
-          })),
+                : message.senderId,
+          },
+          createdAt: message.createdAt,
+          id: message.id,
+          kind: "DIRECT" as const,
+          savedAt,
+          sender: addProfileImageUrl(message.sender),
+        })),
         ...server
           .filter(({ message }) => !blockedPeerIds.has(message.senderId))
           .map(({ createdAt: savedAt, message }) => ({

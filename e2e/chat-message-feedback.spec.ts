@@ -383,6 +383,60 @@ test("添付APIはJSONとURLの容量上限を守り通常のリンクを送信�
   }
 });
 
+test("保存済みDMは表示可能な相手から件数上限まで取得する", async ({ page }) => {
+  await login(page);
+  const client = apiClient(page);
+  const peer = await prisma.user.create({
+    data: { userId: `saved_${userIdRunId}` },
+  });
+  const savedAt = Date.now();
+  const visible = await prisma.directMessage.create({
+    data: {
+      senderId: memberId,
+      receiverId: ownerId,
+      content: "visible bookmark",
+      savedBy: { create: { userId: ownerId, createdAt: new Date(savedAt) } },
+    },
+  });
+  try {
+    for (const [senderId, receiverId] of [
+      [ownerId, peer.id],
+      [peer.id, ownerId],
+    ] as const) {
+      await prisma.directMessage.create({
+        data: {
+          senderId,
+          receiverId,
+          content: "newer bookmark",
+          savedBy: {
+            create: { userId: ownerId, createdAt: new Date(savedAt + 1000) },
+          },
+        },
+      });
+    }
+    for (const [blockerId, blockedId] of [
+      [ownerId, peer.id],
+      [peer.id, ownerId],
+    ] as const) {
+      const block = await prisma.userBlock.create({
+        data: { blockerId, blockedId },
+      });
+      try {
+        const saved = await client.chat.getSavedMessages.query({
+          kind: "DIRECT",
+          limit: 1,
+        });
+        expect(saved.items.map(({ id }) => id)).toEqual([visible.id]);
+      } finally {
+        await prisma.userBlock.delete({ where: { id: block.id } });
+      }
+    }
+  } finally {
+    await prisma.directMessage.delete({ where: { id: visible.id } });
+    await prisma.user.delete({ where: { id: peer.id } });
+  }
+});
+
 test("横断検索は入力を間引き、日本語変換の確定後だけ検索する", async ({
   page,
 }) => {
