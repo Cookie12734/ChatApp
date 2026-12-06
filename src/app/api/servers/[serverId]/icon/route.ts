@@ -3,8 +3,7 @@ import { NextResponse } from "next/server";
 import { auth } from "~/features/auth";
 import { canManageServer } from "~/features/server/server/message-permissions";
 import {
-  createFallbackAvatarSvg,
-  decodeStaticImageDataUrl,
+  createPrivateIconResponse,
   getServerImageUrl,
   readLimitedUploadFormData,
   readStaticImageDataUrl,
@@ -105,26 +104,5 @@ export async function GET(
   });
   if (!server) return new Response("Not found", { status: 404 });
 
-  const decoded = server.image ? decodeStaticImageDataUrl(server.image) : null;
-  if (decoded) {
-    return new Response(decoded.bytes, {
-      headers: {
-        "Cache-Control": "private, max-age=300",
-        "Content-Type": decoded.contentType,
-        "X-Content-Type-Options": "nosniff",
-      },
-    });
-  }
-
-  if (server.image?.startsWith("https://")) {
-    return NextResponse.redirect(server.image);
-  }
-
-  return new Response(createFallbackAvatarSvg(server.name), {
-    headers: {
-      "Cache-Control": "private, max-age=300",
-      "Content-Type": "image/svg+xml; charset=utf-8",
-      "X-Content-Type-Options": "nosniff",
-    },
-  });
+  return createPrivateIconResponse(server.image, server.name);
 }

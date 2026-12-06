@@ -154,3 +154,23 @@ export function createFallbackAvatarSvg(label: string) {
 
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><rect width="128" height="128" fill="#114744"/><text x="64" y="70" fill="#f6f0e4" font-family="system-ui,sans-serif" font-size="54" font-weight="600" text-anchor="middle" dominant-baseline="middle">${escapedInitial}</text></svg>`;
 }
+
+export function createPrivateIconResponse(image: string | null, label: string) {
+  const headers = new Headers({
+    "Cache-Control": "private, no-store",
+    "X-Content-Type-Options": "nosniff",
+  });
+  const decoded = image ? decodeStaticImageDataUrl(image) : null;
+  if (decoded) {
+    headers.set("Content-Type", decoded.contentType);
+    return new Response(decoded.bytes, { headers });
+  }
+
+  if (image?.startsWith("https://")) {
+    headers.set("Location", new URL(image).href);
+    return new Response(null, { status: 307, headers });
+  }
+
+  headers.set("Content-Type", "image/svg+xml; charset=utf-8");
+  return new Response(createFallbackAvatarSvg(label), { headers });
+}

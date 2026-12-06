@@ -1,12 +1,7 @@
-import { NextResponse } from "next/server";
-
 import { auth } from "~/features/auth";
 import { canViewProfile } from "~/features/profile/server/profile-permissions";
 import { userIdSchema } from "~/lib/input";
-import {
-  createFallbackAvatarSvg,
-  decodeStaticImageDataUrl,
-} from "~/lib/static-image";
+import { createPrivateIconResponse } from "~/lib/static-image";
 import { db } from "~/server/db";
 
 export const runtime = "nodejs";
@@ -70,26 +65,5 @@ export async function GET(
     }
   }
 
-  const decoded = user.image ? decodeStaticImageDataUrl(user.image) : null;
-  if (decoded) {
-    return new Response(decoded.bytes, {
-      headers: {
-        "Cache-Control": "private, max-age=300",
-        "Content-Type": decoded.contentType,
-        "X-Content-Type-Options": "nosniff",
-      },
-    });
-  }
-
-  if (user.image?.startsWith("https://")) {
-    return NextResponse.redirect(user.image);
-  }
-
-  return new Response(createFallbackAvatarSvg(user.name ?? user.userId), {
-    headers: {
-      "Cache-Control": "private, max-age=300",
-      "Content-Type": "image/svg+xml; charset=utf-8",
-      "X-Content-Type-Options": "nosniff",
-    },
-  });
+  return createPrivateIconResponse(user.image, user.name ?? user.userId);
 }
