@@ -2836,7 +2836,13 @@ test("ブラウザに購読が残っていてもサーバーで失効した通�
   const endpoint = `https://fcm.googleapis.com/fcm/send/test-${runId}`;
   await page.addInitScript(
     ({ endpoint }) => {
-      const subscription = { endpoint, unsubscribe: async () => true };
+      const subscription = {
+        endpoint,
+        unsubscribe: async () => {
+          document.documentElement.dataset.pushUnsubscribed = "true";
+          return true;
+        },
+      };
       const registration = {
         pushManager: { getSubscription: async () => subscription },
       };
@@ -2890,6 +2896,20 @@ test("ブラウザに購読が残っていてもサーバーで失効した通�
       (await client.notification.getPushSubscription.query({ endpoint }))
         .subscribed,
     ).toBe(true);
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "通知設定", exact: true }).click();
+    await dialog.getByRole("button", { name: "プッシュ通知を停止" }).click();
+    await expect(
+      dialog.getByText("この端末のプッシュ通知を停止しました"),
+    ).toBeVisible();
+    await expect(page.locator("html")).toHaveAttribute(
+      "data-push-unsubscribed",
+      "true",
+    );
+    expect(
+      (await client.notification.getPushSubscription.query({ endpoint }))
+        .subscribed,
+    ).toBe(false);
   } finally {
     await prisma.pushSubscription.deleteMany({ where: { endpoint } });
   }
