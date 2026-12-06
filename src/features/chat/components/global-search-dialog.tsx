@@ -228,6 +228,12 @@ export function GlobalSearchDialog({
   const peopleQuery = hasPeopleQuery ? userSearch : recommendations;
   const messageResults =
     messageSearch.data?.pages.flatMap((page) => page.items) ?? [];
+  const showMessageSearchFeedback =
+    scope === "messages" &&
+    searchReady &&
+    canSearchMessages &&
+    !messageSearch.isFetching &&
+    messageResults.length === 0;
   const serverResults =
     serverSearch.data?.pages.flatMap((page) => page.servers) ?? [];
   const savedResults = savedMessages.data?.items ?? [];
@@ -435,6 +441,25 @@ export function GlobalSearchDialog({
           {scope === "messages" && !canSearchMessages && (
             <p className="text-connect-muted p-4 text-sm">
               2文字以上のキーワード、送信者、または日付を指定してください。
+            </p>
+          )}
+          {showMessageSearchFeedback && messageSearch.isError && (
+            <div className="flex items-center gap-3 p-4 text-sm">
+              <p role="alert" className="text-connect-danger">
+                メッセージ検索に失敗しました。
+              </p>
+              <button
+                type="button"
+                onClick={() => void messageSearch.refetch()}
+                className="text-connect-action min-h-10 rounded-md px-3 font-semibold"
+              >
+                再試行
+              </button>
+            </div>
+          )}
+          {showMessageSearchFeedback && messageSearch.isSuccess && (
+            <p role="status" className="text-connect-muted p-4 text-sm">
+              一致するメッセージはありません。
             </p>
           )}
           {scope === "messages" &&
