@@ -491,6 +491,90 @@ test("横断検索は入力を間引き、日本語変換の確定後だけ検�
   expect(searches).toEqual(["debounce-abc", "日本語"]);
 });
 
+test("ユーザー検索では応答待ちや古い応答で別の人への申請を表示しない", async ({
+  page,
+}) => {
+  const [suggestion, match] = await prisma.$transaction([
+    prisma.user.create({
+      data: {
+        userId: `rec_${userIdRunId}`,
+        name: "E2E Suggested Person",
+        serverMemberships: { create: { serverId } },
+      },
+    }),
+    prisma.user.create({
+      data: { userId: `match_${userIdRunId}`, name: "E2E Search Match" },
+    }),
+  ]);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  try {
+    await login(page);
+    await page.getByRole("button", { name: "横断検索", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "横断検索", exact: true });
+    await dialog.getByRole("tab", { name: "ユーザー", exact: true }).click();
+    const suggestedPerson = dialog.getByText("E2E Suggested Person", {
+      exact: true,
+    });
+    const matchingPerson = dialog.getByText("E2E Search Match", {
+      exact: true,
+    });
+    const apply = dialog.getByRole("button", { name: "申請", exact: true });
+    const input = dialog.getByPlaceholder("名前・ユーザーID");
+    await expect(suggestedPerson).toBeVisible();
+    await expect(apply).toHaveCount(1);
+
+    const searchUrl = /\/api\/trpc\/[^?]*friend\.searchUsers/;
+    await page.route(
+      searchUrl,
+      async (route) => {
+        const response = await route.fetch();
+        await gate;
+        await route.fulfill({ response });
+      },
+      { times: 1 },
+    );
+    const started = page.waitForRequest(searchUrl);
+    await input.fill(match.userId);
+    const olderRequest = await started;
+    await expect(suggestedPerson).toHaveCount(0);
+    await expect(apply).toHaveCount(0);
+    // Render the newer result before releasing the response for the previous ID.
+    const newerResponse = page.waitForResponse(
+      (response) =>
+        searchUrl.test(response.url()) && response.request() !== olderRequest,
+    );
+    await input.fill(suggestion.userId);
+    expect((await newerResponse).ok()).toBe(true);
+    await expect(suggestedPerson).toBeVisible();
+    const lateResponse = page.waitForResponse(
+      (response) => response.request() === olderRequest,
+    );
+    release();
+    expect((await lateResponse).ok()).toBe(true);
+    await expect(suggestedPerson).toBeVisible();
+    await expect(matchingPerson).toHaveCount(0);
+    await expect(apply).toHaveCount(1);
+
+    await input.fill(match.userId);
+    await expect(matchingPerson).toBeVisible();
+    await expect(suggestedPerson).toHaveCount(0);
+    await expect(apply).toHaveCount(1);
+
+    await input.fill("");
+    await expect(suggestedPerson).toBeVisible();
+    await expect(matchingPerson).toHaveCount(0);
+    await expect(apply).toHaveCount(1);
+  } finally {
+    release();
+    await prisma.user.deleteMany({
+      where: { id: { in: [suggestion.id, match.id] } },
+    });
+  }
+});
+
 for (const width of [1280, 375]) {
   test(`設定フォームの遅延読み込み後も開閉とフォーカス復帰ができる (${width}px)`, async ({
     page,
