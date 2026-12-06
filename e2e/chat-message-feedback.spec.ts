@@ -1236,6 +1236,141 @@ test("既読更新に失敗しても同じメッセージを再試行する", as
     .toBe(true);
 });
 
+for (const switchGroup of [false, true]) {
+  test(
+    switchGroup
+      ? "再取得中に会話を切り替えると待機中のグループ履歴を破棄する"
+      : "グループ履歴の再取得中に上端へ移動しても過去の25件を一度だけ読み込む",
+    async ({ page }) => {
+      const other = switchGroup
+        ? await prisma.groupConversation.create({
+            data: {
+              name: `history-switch-${runId}`,
+              createdById: ownerId,
+              members: { create: { userId: ownerId, role: "OWNER" } },
+              messages: {
+                create: { senderId: ownerId, content: "other group message" },
+              },
+            },
+          })
+        : undefined;
+      const emoji = other ? "❤️" : "👍";
+      const refresh = "**/api/trpc/**group.getConversation**";
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      try {
+        await login(page);
+        const dialog = await openGroup(page);
+        const source = dialog
+          .locator("aside")
+          .getByRole("button")
+          .filter({ hasText: `audit-group-${runId}` });
+        if (other) await source.click();
+        const viewport = dialog.locator("[data-group-chat-viewport]");
+        const articles = viewport.locator("article");
+        await expect(articles.last()).toContainText("group-history-105");
+        await expect(articles).toHaveCount(25);
+        await expect
+          .poll(() => viewport.evaluate((el) => el.scrollTop))
+          .toBeGreaterThan(0);
+
+        const cursorRequests: string[] = [];
+        page.on("request", (request) => {
+          const url = new URL(request.url());
+          if (!url.pathname.includes("group.getConversation")) return;
+          const inputs = JSON.parse(
+            url.searchParams.get("input") ?? "{}",
+          ) as Record<string, { json?: { groupId?: string; cursor?: string } }>;
+          for (const { json } of Object.values(inputs)) {
+            if (json?.groupId && json.cursor) cursorRequests.push(json.cursor);
+          }
+        });
+        let received!: () => void;
+        const started = new Promise<void>((resolve) => {
+          received = resolve;
+        });
+        await page.route(
+          refresh,
+          async (route) => {
+            const response = await route.fetch();
+            received();
+            await gate;
+            await route.fulfill({ response });
+          },
+          { times: 1 },
+        );
+
+        await articles
+          .last()
+          .getByRole("button", { name: `${emoji}でリアクション` })
+          .click();
+        await started;
+        await viewport.focus();
+        await viewport.evaluate(
+          (el) =>
+            new Promise<void>((resolve) => {
+              el.addEventListener("scroll", () => resolve(), { once: true });
+              el.scrollTop = 0;
+            }),
+        );
+        const firstBefore = articles.filter({ hasText: "group-history-81" });
+        const previousTop = await firstBefore.evaluate(
+          (el) => el.getBoundingClientRect().top,
+        );
+        await viewport.press("ArrowUp");
+        await viewport.press("PageUp");
+
+        if (other) {
+          await dialog
+            .locator("aside")
+            .getByRole("button")
+            .filter({ hasText: other.name! })
+            .click();
+          await expect(articles.last()).toContainText("other group message");
+        }
+        release();
+        if (other) await source.click();
+        await expect(
+          articles
+            .last()
+            .getByRole("button", { name: `${emoji} 1`, exact: true }),
+        ).toBeVisible();
+        if (other) {
+          await expect(articles).toHaveCount(25);
+          expect(cursorRequests).toHaveLength(0);
+        } else {
+          await expect(articles).toHaveCount(50);
+          await expect(articles.first()).toContainText("group-history-56");
+          await expect
+            .poll(async () =>
+              Math.abs(
+                (await firstBefore.evaluate(
+                  (el) => el.getBoundingClientRect().top,
+                )) - previousTop,
+              ),
+            )
+            .toBeLessThan(2);
+          expect(cursorRequests).toHaveLength(1);
+        }
+      } finally {
+        release();
+        await page.unroute(refresh);
+        await prisma.groupMessageReaction.deleteMany({
+          where: {
+            userId: ownerId,
+            emoji,
+            message: { groupId, content: "group-history-105" },
+          },
+        });
+        if (other)
+          await prisma.groupConversation.delete({ where: { id: other.id } });
+      }
+    },
+  );
+}
+
 test("グループDMの過去ログと相手の新着が時系列で表示される", async ({
   page,
 }) => {

@@ -1,7 +1,6 @@
 "use client";
 
 import {
-  useEffect,
   useLayoutEffect,
   useRef,
   type RefObject,
@@ -9,6 +8,8 @@ import {
   type TouchEvent,
   type KeyboardEvent,
 } from "react";
+
+const HISTORY_EDGE_PX = 80;
 
 // Fetch only in response to upward scrolling, never merely because the list is short.
 export function useMessageHistory({
@@ -34,17 +35,19 @@ export function useMessageHistory({
     top: number;
     focusedElement: Element | null;
   } | null>(null);
-  const inFlight = useRef(false);
+  const inFlight = useRef<typeof pending.current>(null);
+  const queuedViewport = useRef<HTMLDivElement | null>(null);
   const touchY = useRef<number | undefined>(undefined);
   const scrollTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   );
 
-  useEffect(() => () => clearTimeout(scrollTimer.current), [conversationKey]);
-
   useLayoutEffect(() => {
     previousTop.current = 0;
     pending.current = null;
+    inFlight.current = null;
+    queuedViewport.current = null;
+    return () => clearTimeout(scrollTimer.current);
   }, [conversationKey]);
 
   useLayoutEffect(() => {
@@ -69,7 +72,12 @@ export function useMessageHistory({
 
   const loadOlder = async () => {
     const element = containerRef.current;
-    if (!element || !hasNextPage || isFetching || inFlight.current) return;
+    if (!element || !hasNextPage || inFlight.current) return;
+    if (isFetching) {
+      queuedViewport.current = element;
+      return;
+    }
+    clearTimeout(scrollTimer.current);
     const anchor = {
       key: conversationKey,
       pageCount,
@@ -78,23 +86,42 @@ export function useMessageHistory({
       focusedElement: document.activeElement,
     };
     pending.current = anchor;
-    inFlight.current = true;
+    inFlight.current = anchor;
     try {
       const result = await fetchNextPage();
       if (result.isError && pending.current === anchor) pending.current = null;
     } catch (error) {
       if (pending.current === anchor) pending.current = null;
-      throw error;
+      // Query errors are exposed by the observer. Surface unexpected rejections too.
+      reportError(error);
     } finally {
-      inFlight.current = false;
+      if (inFlight.current === anchor) inFlight.current = null;
     }
   };
+
+  // A background refresh must finish before fetching another page of the same query.
+  const currentLoadOlder = useRef(loadOlder);
+  useLayoutEffect(() => {
+    currentLoadOlder.current = loadOlder;
+    const queued = queuedViewport.current;
+    if (!queued || isFetching) return;
+    queuedViewport.current = null;
+    if (
+      queued === containerRef.current &&
+      queued.scrollTop <= HISTORY_EDGE_PX
+    ) {
+      void loadOlder();
+    }
+  });
 
   return {
     loadOlder,
     handleWheel: (event: WheelEvent<HTMLDivElement>) => {
-      if (event.deltaY < 0 && event.currentTarget.scrollTop <= 80) {
-        void loadOlder().catch(() => undefined);
+      if (
+        event.deltaY < 0 &&
+        event.currentTarget.scrollTop <= HISTORY_EDGE_PX
+      ) {
+        void loadOlder();
       }
     },
     handleTouchStart: (event: TouchEvent<HTMLDivElement>) => {
@@ -106,9 +133,9 @@ export function useMessageHistory({
         y !== undefined &&
         touchY.current !== undefined &&
         y > touchY.current &&
-        event.currentTarget.scrollTop <= 80
+        event.currentTarget.scrollTop <= HISTORY_EDGE_PX
       ) {
-        void loadOlder().catch(() => undefined);
+        void loadOlder();
       }
       touchY.current = y;
     },
@@ -116,33 +143,34 @@ export function useMessageHistory({
       if (
         event.target === event.currentTarget &&
         ["ArrowUp", "PageUp", "Home"].includes(event.key) &&
-        event.currentTarget.scrollTop <= 80
+        event.currentTarget.scrollTop <= HISTORY_EDGE_PX
       ) {
         event.preventDefault();
-        void loadOlder().catch(() => undefined);
+        void loadOlder();
       }
     },
     handleScroll: () => {
       const element = containerRef.current;
       if (!element) return;
       const top = element.scrollTop;
+      if (top > HISTORY_EDGE_PX) queuedViewport.current = null;
       if (pending.current?.key === conversationKey) {
         pending.current.top = top;
       }
       const movingUp = top < previousTop.current;
       previousTop.current = top;
       clearTimeout(scrollTimer.current);
-      if (movingUp && top <= 80) {
+      if (movingUp && top <= HISTORY_EDGE_PX) {
         const focusedElement = document.activeElement;
         // Wheel/touch/keyboard gestures load immediately. Defer a bare scroll
         // event so focusing the composer does not start a history request.
         scrollTimer.current = setTimeout(() => {
           if (
-            element.scrollTop <= 80 &&
+            element.scrollTop <= HISTORY_EDGE_PX &&
             (document.activeElement === focusedElement ||
               !document.activeElement?.closest("[data-chat-composer]"))
           ) {
-            void loadOlder().catch(() => undefined);
+            void currentLoadOlder.current();
           }
         }, 150);
       }

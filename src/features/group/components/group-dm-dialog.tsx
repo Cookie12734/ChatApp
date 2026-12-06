@@ -199,7 +199,7 @@ export function GroupDmDialog({
   });
   const history = useMessageHistory({
     containerRef: viewport.containerRef,
-    conversationKey: selectedGroupId ?? null,
+    conversationKey: open ? (selectedGroupId ?? null) : null,
     pageCount: conversation.data?.pages.length ?? 0,
     hasNextPage: conversation.hasNextPage,
     isFetching: conversation.isFetching,
