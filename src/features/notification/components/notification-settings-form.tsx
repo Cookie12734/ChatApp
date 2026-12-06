@@ -176,7 +176,7 @@ export function NotificationSettingsForm() {
               subscribePush.isPending ||
               unsubscribePush.isPending ||
               !pushSupported ||
-              !settings.data?.pushConfigured
+              (!subscribed && !settings.data?.pushConfigured)
             }
             className="bg-connect-action text-connect-surface hover:bg-connect-action-hover inline-flex min-h-11 items-center gap-2 rounded-md px-4 text-sm font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-50"
           >
