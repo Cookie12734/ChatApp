@@ -225,7 +225,7 @@ export function GlobalSearchDialog({
     return () => window.removeEventListener("keydown", handleShortcut);
   }, [onOpenChange]);
 
-  const people = hasPeopleQuery ? userSearch.data : recommendations.data;
+  const peopleQuery = hasPeopleQuery ? userSearch : recommendations;
   const messageResults =
     messageSearch.data?.pages.flatMap((page) => page.items) ?? [];
   const serverResults =
@@ -233,13 +233,13 @@ export function GlobalSearchDialog({
   const savedResults = savedMessages.data?.items ?? [];
   const matchingResults =
     matchingHistory.data?.pages.flatMap((page) => page.matches) ?? [];
-  const isLoading =
-    messageSearch.isFetching ||
-    userSearch.isFetching ||
-    recommendations.isFetching ||
-    serverSearch.isFetching ||
-    savedMessages.isFetching ||
-    matchingHistory.isFetching;
+  const isLoading = {
+    messages: messageSearch.isFetching,
+    people: searchReady && peopleQuery.isFetching,
+    servers: serverSearch.isFetching,
+    saved: savedMessages.isFetching,
+    matching: matchingHistory.isFetching,
+  }[scope];
   const tabs = useMemo(
     () =>
       [
@@ -424,7 +424,10 @@ export function GlobalSearchDialog({
 
         <div className="chat-scrollbar min-h-0 flex-1 overflow-y-auto p-3">
           {isLoading && (
-            <p className="text-connect-muted flex items-center gap-2 p-4 text-sm">
+            <p
+              role="status"
+              className="text-connect-muted flex items-center gap-2 p-4 text-sm"
+            >
               <LoaderCircle className="h-4 w-4 animate-spin" />
               検索中…
             </p>
@@ -478,7 +481,37 @@ export function GlobalSearchDialog({
 
           {scope === "people" &&
             searchReady &&
-            people?.users.map((person) => (
+            !isLoading &&
+            peopleQuery.isError && (
+              <div className="flex items-center gap-3 p-4 text-sm">
+                <p role="alert" className="text-connect-danger">
+                  {hasPeopleQuery
+                    ? "ユーザー検索に失敗しました。"
+                    : "おすすめを取得できませんでした。"}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void peopleQuery.refetch()}
+                  className="text-connect-action min-h-10 rounded-md px-3 font-semibold"
+                >
+                  再試行
+                </button>
+              </div>
+            )}
+          {scope === "people" &&
+            searchReady &&
+            !isLoading &&
+            peopleQuery.isSuccess &&
+            peopleQuery.data.users.length === 0 && (
+              <p role="status" className="text-connect-muted p-4 text-sm">
+                {hasPeopleQuery
+                  ? "一致するユーザーはいません。"
+                  : "現在おすすめのユーザーはいません。"}
+              </p>
+            )}
+          {scope === "people" &&
+            searchReady &&
+            peopleQuery.data?.users.map((person) => (
               <div
                 key={person.userId}
                 className="border-connect-ink/10 flex items-center gap-3 border-b p-3"
