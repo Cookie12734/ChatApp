@@ -575,6 +575,41 @@ test("ユーザー検索では応答待ちや古い応答で別の人への申�
   }
 });
 
+test("ユーザー検索は通信失敗を0件と区別し、同じ条件で再試行できる", async ({
+  page,
+}) => {
+  await login(page);
+  await page.getByRole("button", { name: "横断検索", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "横断検索", exact: true });
+  await dialog.getByRole("tab", { name: "ユーザー", exact: true }).click();
+  const searchUrl = /\/api\/trpc\/[^?]*friend\.searchUsers/;
+  await page.route(searchUrl, (route) => route.abort("connectionreset"));
+  const input = dialog.getByPlaceholder("名前・ユーザーID");
+  const query = `missing_${userIdRunId}`;
+  await input.fill(query);
+  await expect(dialog.getByText("検索中…", { exact: true })).toBeVisible();
+  const empty = dialog.getByText("一致するユーザーはいません。", {
+    exact: true,
+  });
+  await expect(empty).toHaveCount(0);
+  // Allow the normal automatic retries to finish before attempting a manual retry.
+  await expect(dialog.getByRole("alert")).toHaveText(
+    "ユーザー検索に失敗しました。",
+    { timeout: 15_000 },
+  );
+  await expect(empty).toHaveCount(0);
+
+  await page.unroute(searchUrl);
+  const response = page.waitForResponse(searchUrl);
+  await dialog
+    .getByRole("button", { name: "再試行", exact: true })
+    .press("Enter");
+  expect((await response).ok()).toBe(true);
+  await expect(input).toHaveValue(query);
+  await expect(empty).toBeVisible();
+  await expect(dialog.getByRole("alert")).toHaveCount(0);
+});
+
 for (const width of [1280, 375]) {
   test(`設定フォームの遅延読み込み後も開閉とフォーカス復帰ができる (${width}px)`, async ({
     page,
