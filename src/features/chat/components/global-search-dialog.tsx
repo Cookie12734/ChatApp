@@ -130,16 +130,15 @@ export function GlobalSearchDialog({
       getNextPageParam: (lastPage) => lastPage.nextCursor,
     },
   );
+  const hasPeopleQuery = search.query.trim().length >= 2;
   const userSearch = api.friend.searchUsers.useQuery(
     { query: search.query.trim() },
     {
-      enabled:
-        searchReady && scope === "people" && search.query.trim().length >= 2,
+      enabled: searchReady && scope === "people" && hasPeopleQuery,
     },
   );
   const recommendations = api.friend.getRecommendedUsers.useQuery(undefined, {
-    enabled:
-      searchReady && scope === "people" && search.query.trim().length < 2,
+    enabled: searchReady && scope === "people" && !hasPeopleQuery,
   });
   const serverSearch = api.server.searchPublic.useInfiniteQuery(
     {
@@ -226,7 +225,7 @@ export function GlobalSearchDialog({
     return () => window.removeEventListener("keydown", handleShortcut);
   }, [onOpenChange]);
 
-  const people = userSearch.data?.users ?? recommendations.data?.users ?? [];
+  const people = hasPeopleQuery ? userSearch.data : recommendations.data;
   const messageResults =
     messageSearch.data?.pages.flatMap((page) => page.items) ?? [];
   const serverResults =
@@ -478,7 +477,8 @@ export function GlobalSearchDialog({
           )}
 
           {scope === "people" &&
-            people.map((person) => (
+            searchReady &&
+            people?.users.map((person) => (
               <div
                 key={person.userId}
                 className="border-connect-ink/10 flex items-center gap-3 border-b p-3"
