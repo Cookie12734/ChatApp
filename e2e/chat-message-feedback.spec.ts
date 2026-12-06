@@ -3015,6 +3015,46 @@ test("所有者の退出は同時のメンバー追加を待って共有グル�
   }
 });
 
+test("会話欄がスクロールしてもメンバー一覧のプロフィールメニューを操作できる", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 540 });
+  await login(page);
+  const viewport = page.locator("[data-chat-viewport]");
+  await expect(
+    viewport.getByText("履歴メッセージ 36", { exact: true }),
+  ).toBeVisible();
+  await expect
+    .poll(() => viewport.evaluate((el) => el.scrollTop))
+    .toBeGreaterThan(80);
+
+  const roster = page.getByRole("complementary", { name: "メンバー一覧" });
+  await roster
+    .getByRole("button", {
+      name: "E2E Memberのプロフィールを開く",
+      exact: true,
+    })
+    .click({ button: "right" });
+  const item = page.getByRole("menuitem", { name: "ブロック", exact: true });
+  await expect(item).toBeFocused();
+
+  await viewport.evaluate(
+    (el) =>
+      new Promise<void>((resolve) => {
+        el.addEventListener(
+          "scroll",
+          () => requestAnimationFrame(() => resolve()),
+          { once: true },
+        );
+        el.scrollTop -= 48;
+      }),
+  );
+  await expect(item).toBeFocused();
+
+  await roster.dispatchEvent("scroll");
+  await expect(item).toHaveCount(0);
+});
+
 test("候補取得後に相手の話題が変わった場合はマッチを確定しない", async ({
   page,
 }) => {

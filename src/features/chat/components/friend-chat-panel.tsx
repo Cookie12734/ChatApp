@@ -156,6 +156,7 @@ type ProfileContextUser = {
   userId: string;
 };
 type ProfileContextMenu = ProfileContextUser & {
+  trigger: HTMLElement;
   x: number;
   y: number;
 };
@@ -970,6 +971,16 @@ export function FriendChatPanel({
       setMessageContextMenu(null);
       setProfileContextMenu(null);
     };
+    const handleScroll = (event: Event) => {
+      const trigger = profileContextMenu?.trigger;
+      if (
+        !trigger?.isConnected ||
+        !(event.target instanceof Node) ||
+        event.target.contains(trigger)
+      ) {
+        closeMenu();
+      }
+    };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         closeMenu();
@@ -978,13 +989,13 @@ export function FriendChatPanel({
 
     window.addEventListener("click", closeMenu);
     window.addEventListener("resize", closeMenu);
-    window.addEventListener("scroll", closeMenu, true);
+    window.addEventListener("scroll", handleScroll, true);
     window.addEventListener("keydown", handleKeyDown);
 
     return () => {
       window.removeEventListener("click", closeMenu);
       window.removeEventListener("resize", closeMenu);
-      window.removeEventListener("scroll", closeMenu, true);
+      window.removeEventListener("scroll", handleScroll, true);
       window.removeEventListener("keydown", handleKeyDown);
     };
   }, [messageContextMenu, profileContextMenu]);
@@ -2127,6 +2138,7 @@ export function FriendChatPanel({
     if (user.userId === currentUserId) return;
 
     setProfileContextMenu({
+      trigger: event.currentTarget,
       name: user.name,
       userId: user.userId,
       x: Math.max(8, Math.min(event.clientX, window.innerWidth - 192)),
