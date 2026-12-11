@@ -490,9 +490,27 @@ export function GroupDmDialog({
               </div>
             ) : (
               <div className="min-h-0 flex-1 overflow-y-auto p-2">
-                {groups.isLoading && (
-                  <p className="text-connect-muted p-3 text-sm">読み込み中…</p>
+                {groupList.length === 0 && groups.isFetching && (
+                  <p role="status" className="text-connect-muted p-3 text-sm">
+                    読み込み中…
+                  </p>
                 )}
+                {groupList.length === 0 &&
+                  groups.isError &&
+                  !groups.isFetching && (
+                    <div className="p-3 text-sm">
+                      <p role="alert" className="text-connect-danger">
+                        グループDM一覧を読み込めませんでした。
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => void groups.refetch()}
+                        className="text-connect-action min-h-11 rounded-md px-3 font-semibold"
+                      >
+                        再試行
+                      </button>
+                    </div>
+                  )}
                 {groupList.map((group) => (
                   <button
                     key={group.id}
@@ -521,15 +539,17 @@ export function GroupDmDialog({
                     グループをさらに表示
                   </button>
                 )}
-                {groupList.length === 0 && (
-                  <div className="text-connect-muted p-4 text-sm">
-                    <Users
-                      className="text-connect-signal mb-2 h-5 w-5"
-                      aria-hidden="true"
-                    />
-                    まだグループDMはありません。
-                  </div>
-                )}
+                {groupList.length === 0 &&
+                  groups.isSuccess &&
+                  !groups.isFetching && (
+                    <div className="text-connect-muted p-4 text-sm">
+                      <Users
+                        className="text-connect-signal mb-2 h-5 w-5"
+                        aria-hidden="true"
+                      />
+                      まだグループDMはありません。
+                    </div>
+                  )}
               </div>
             )}
           </aside>

@@ -3213,6 +3213,38 @@ test("期限切れの待機をマッチ対象にせずハートビートでも�
   }
 });
 
+test("グループDM一覧の初回取得に失敗しても空と表示せず、再試行で会話を開ける", async ({
+  page,
+}) => {
+  await login(page);
+  const endpoint = /\/api\/trpc\/[^?]*group\.list/;
+  await page.route(endpoint, (route) => route.abort("connectionreset"));
+  await page.goto("/");
+  await page
+    .getByRole("button", { name: "グループDMを開く", exact: true })
+    .click();
+  const dialog = page.getByRole("dialog", { name: "グループDM", exact: true });
+  const list = dialog.locator("aside");
+  const empty = list.getByText("まだグループDMはありません。", { exact: true });
+  await expect(list.getByRole("alert")).toHaveText(
+    "グループDM一覧を読み込めませんでした。",
+    { timeout: 15_000 },
+  );
+  await expect(empty).toHaveCount(0);
+
+  await page.unroute(endpoint);
+  await list
+    .getByRole("button", { name: "再試行", exact: true })
+    .press("Enter");
+  const group = list.getByRole("button", {
+    name: new RegExp(`audit-group-${runId}`),
+  });
+  await expect(group).toBeVisible();
+  await group.click();
+  await expect(dialog.getByPlaceholder("グループへメッセージ")).toBeEnabled();
+  await expect(list.getByRole("alert")).toHaveCount(0);
+});
+
 test("グループを100件以上読み込み古い会話も両方の一覧から開ける", async ({
   page,
 }) => {
