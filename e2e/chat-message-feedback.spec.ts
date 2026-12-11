@@ -3381,6 +3381,65 @@ test("チャンネルを切り替えたら前の会話のURL添付をキャン�
   }
 });
 
+for (const kind of ["direct", "server"] as const) {
+  test(`${kind}の本文を保存中に追記しても編集内容を失わず再保存できる`, async ({
+    page,
+  }) => {
+    const original = `edit-${kind}-${runId}`;
+    const data = { content: original, senderId: ownerId };
+    const message =
+      kind === "direct"
+        ? await prisma.directMessage.create({
+            data: { ...data, receiverId: memberId },
+          })
+        : await prisma.serverMessage.create({
+            data: { ...data, channelId, serverId },
+          });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    try {
+      await openAttachmentConversation(page, kind);
+      const row = page.locator("article").filter({ hasText: original });
+      await row.getByRole("button", { name: "メッセージ操作" }).click();
+      await page
+        .getByRole("menuitem", { name: "編集", exact: true })
+        .press("Enter");
+      const editor = page.locator("article form textarea");
+      const save = page.getByRole("button", { name: "保存", exact: true });
+      const endpoint = `**/api/trpc/**${kind === "direct" ? "chat" : "server"}.updateMessage**`;
+      await page.route(
+        endpoint,
+        async (route) => {
+          const response = await route.fetch();
+          await gate;
+          await route.fulfill({ response });
+        },
+        { times: 1 },
+      );
+      await editor.fill(`${original} 一度目`);
+      const started = page.waitForRequest(endpoint);
+      await save.click();
+      await started;
+      const latest = `${original} 一度目に追記`;
+      await editor.fill(latest);
+      await expect(save).toBeDisabled();
+      release();
+      await expect(save).toBeEnabled();
+      await expect(editor).toHaveValue(latest);
+      await save.click();
+      await expect(editor).toHaveCount(0);
+      await expect(row.getByText(latest, { exact: true })).toBeVisible();
+    } finally {
+      release();
+      if (kind === "direct")
+        await prisma.directMessage.delete({ where: { id: message.id } });
+      else await prisma.serverMessage.delete({ where: { id: message.id } });
+    }
+  });
+}
+
 test("会話を切り替えると返信先を解除し遅れた失敗でも別の会話へ戻さない", async ({
   page,
 }) => {
