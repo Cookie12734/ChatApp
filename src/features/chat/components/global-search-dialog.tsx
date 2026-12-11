@@ -131,6 +131,8 @@ export function GlobalSearchDialog({
   const canSearchMessages =
     search.query.trim().length >= 2 ||
     Boolean(search.senderUserId.trim() || search.from || search.to);
+  const messageSearchReady =
+    searchReady && scope === "messages" && canSearchMessages;
   const messageSearch = api.chat.searchMessages.useInfiniteQuery(
     {
       from: startOfDay(search.from),
@@ -139,7 +141,7 @@ export function GlobalSearchDialog({
       to: endOfDay(search.to),
     },
     {
-      enabled: searchReady && scope === "messages" && canSearchMessages,
+      enabled: messageSearchReady,
       getNextPageParam: (lastPage) => lastPage.nextCursor,
     },
   );
@@ -236,9 +238,7 @@ export function GlobalSearchDialog({
   const messageResults =
     messageSearch.data?.pages.flatMap((page) => page.items) ?? [];
   const showMessageSearchFeedback =
-    scope === "messages" &&
-    searchReady &&
-    canSearchMessages &&
+    messageSearchReady &&
     !messageSearch.isFetching &&
     messageResults.length === 0;
   const serverResults =
@@ -249,7 +249,7 @@ export function GlobalSearchDialog({
   const matchingResults =
     matchingHistory.data?.pages.flatMap((page) => page.matches) ?? [];
   const isLoading = {
-    messages: messageSearch.isFetching,
+    messages: messageSearchReady && messageSearch.isFetching,
     people: searchReady && peopleQuery.isFetching,
     servers: serverSearchReady && serverSearch.isFetching,
     saved: savedMessages.isFetching,
@@ -469,7 +469,7 @@ export function GlobalSearchDialog({
               一致するメッセージはありません。
             </p>
           )}
-          {scope === "messages" &&
+          {messageSearchReady &&
             messageResults.map((result) => (
               <button
                 key={`${result.kind}:${result.id}`}
@@ -500,11 +500,11 @@ export function GlobalSearchDialog({
                 </span>
               </button>
             ))}
-          {scope === "messages" && messageSearch.hasNextPage && (
+          {messageSearchReady && messageSearch.hasNextPage && (
             <button
               type="button"
               onClick={() => void messageSearch.fetchNextPage()}
-              disabled={!searchReady || messageSearch.isFetchingNextPage}
+              disabled={messageSearch.isFetchingNextPage}
               className="border-connect-ink/15 bg-connect-surface hover:bg-connect-highlight mx-auto mt-3 block min-h-10 rounded-md border px-4 text-sm font-semibold disabled:opacity-50"
             >
               {messageSearch.isFetchingNextPage ? "読み込み中…" : "さらに表示"}

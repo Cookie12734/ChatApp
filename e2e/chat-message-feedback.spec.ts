@@ -651,6 +651,56 @@ test("公開サーバー検索が失敗しても条件を保って再試行し�
   await expect(empty).toHaveCount(0);
 });
 
+test("メッセージ検索の変換中と応答待ちに前の会話を開く操作が残らない", async ({
+  page,
+}) => {
+  await login(page);
+  await page.getByRole("button", { name: "横断検索", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "横断検索", exact: true });
+  const input = dialog.getByPlaceholder("キーワード", { exact: true });
+  await input.fill("履歴メッセージ");
+  const previous = dialog
+    .getByRole("button")
+    .filter({ hasText: "履歴メッセージ 36" });
+  const more = dialog.getByRole("button", { name: "さらに表示", exact: true });
+  await expect(previous).toBeEnabled();
+  await expect(more).toBeEnabled();
+
+  const endpoint = /\/api\/trpc\/[^?]*chat\.searchMessages/;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(
+    endpoint,
+    async (route) => {
+      await gate;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  try {
+    await input.dispatchEvent("compositionstart");
+    await input.fill("履歴メッセージ 2");
+    await expect(previous).toHaveCount(0);
+    await expect(more).toHaveCount(0);
+    const started = page.waitForRequest(endpoint);
+    await input.dispatchEvent("compositionend");
+    await started;
+    await expect(previous).toHaveCount(0);
+    await expect(more).toHaveCount(0);
+  } finally {
+    release();
+  }
+  const current = dialog
+    .getByRole("button")
+    .filter({ hasText: "履歴メッセージ 29" });
+  await expect(current).toBeEnabled();
+  await expect(previous).toHaveCount(0);
+  await current.press("Enter");
+  await expect(dialog).toHaveCount(0);
+});
+
 test("メッセージ検索は失敗と0件を区別し、同じキーワードで再試行できる", async ({
   page,
 }) => {
