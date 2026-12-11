@@ -575,6 +575,40 @@ test("ユーザー検索では応答待ちや古い応答で別の人への申�
   }
 });
 
+test("公開サーバー検索が失敗しても条件を保って再試行し、0件と区別できる", async ({
+  page,
+}) => {
+  await login(page);
+  await page.getByRole("button", { name: "横断検索", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "横断検索", exact: true });
+  const query = `missing_${userIdRunId}`;
+  await dialog.getByPlaceholder("キーワード").fill(query);
+  const endpoint = /\/api\/trpc\/[^?]*server\.searchPublic/;
+  await page.route(endpoint, (route) => route.abort("connectionreset"));
+  await dialog.getByRole("tab", { name: "公開サーバー" }).click();
+  const empty = dialog.getByText("一致する公開サーバーはありません。", {
+    exact: true,
+  });
+  await expect(dialog.getByText("検索中…", { exact: true })).toBeVisible();
+  await expect(dialog.getByRole("alert")).toHaveText(
+    "公開サーバーの検索に失敗しました。",
+    { timeout: 15_000 },
+  );
+  await expect(empty).toHaveCount(0);
+  await page.unroute(endpoint);
+  await dialog
+    .getByRole("button", { name: "再試行", exact: true })
+    .press("Enter");
+  await expect(empty).toBeVisible();
+  await expect(dialog.getByPlaceholder("名前・説明・テーマ")).toHaveValue(
+    query,
+  );
+  await expect(dialog.getByRole("alert")).toHaveCount(0);
+  // An invalid filter disables the query even if an empty result is cached.
+  await dialog.getByLabel("最小人数").fill("251");
+  await expect(empty).toHaveCount(0);
+});
+
 test("メッセージ検索は失敗と0件を区別し、同じキーワードで再試行できる", async ({
   page,
 }) => {

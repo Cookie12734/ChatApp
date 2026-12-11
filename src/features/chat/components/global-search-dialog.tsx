@@ -140,11 +140,21 @@ export function GlobalSearchDialog({
   const recommendations = api.friend.getRecommendedUsers.useQuery(undefined, {
     enabled: searchReady && scope === "people" && !hasPeopleQuery,
   });
+  const minMemberCount = optionalMemberCount(search.minMembers);
+  const maxMemberCount = optionalMemberCount(search.maxMembers);
+  const serverSearchReady =
+    searchReady &&
+    scope === "servers" &&
+    (!search.minMembers || minMemberCount !== undefined) &&
+    (!search.maxMembers || maxMemberCount !== undefined) &&
+    (minMemberCount === undefined ||
+      maxMemberCount === undefined ||
+      minMemberCount <= maxMemberCount);
   const serverSearch = api.server.searchPublic.useInfiniteQuery(
     {
       category: search.serverCategory || undefined,
-      maxMembers: optionalMemberCount(search.maxMembers),
-      minMembers: optionalMemberCount(search.minMembers),
+      maxMembers: maxMemberCount,
+      minMembers: minMemberCount,
       query: search.query.trim() || undefined,
       tags:
         search.serverTags.trim().length > 0
@@ -159,16 +169,7 @@ export function GlobalSearchDialog({
           : undefined,
     },
     {
-      enabled:
-        searchReady &&
-        scope === "servers" &&
-        (!search.minMembers ||
-          Boolean(optionalMemberCount(search.minMembers))) &&
-        (!search.maxMembers ||
-          Boolean(optionalMemberCount(search.maxMembers))) &&
-        (!search.minMembers ||
-          !search.maxMembers ||
-          Number(search.minMembers) <= Number(search.maxMembers)),
+      enabled: serverSearchReady,
       getNextPageParam: (lastPage) => lastPage.nextCursor,
     },
   );
@@ -236,6 +237,8 @@ export function GlobalSearchDialog({
     messageResults.length === 0;
   const serverResults =
     serverSearch.data?.pages.flatMap((page) => page.servers) ?? [];
+  const showServerSearchFeedback =
+    serverSearchReady && !serverSearch.isFetching && serverResults.length === 0;
   const savedResults = savedMessages.data?.items ?? [];
   const matchingResults =
     matchingHistory.data?.pages.flatMap((page) => page.matches) ?? [];
@@ -561,6 +564,25 @@ export function GlobalSearchDialog({
               </div>
             ))}
 
+          {showServerSearchFeedback && serverSearch.isError && (
+            <div className="flex items-center gap-3 p-4 text-sm">
+              <p role="alert" className="text-connect-danger">
+                公開サーバーの検索に失敗しました。
+              </p>
+              <button
+                type="button"
+                onClick={() => void serverSearch.refetch()}
+                className="text-connect-action min-h-10 rounded-md px-3 font-semibold"
+              >
+                再試行
+              </button>
+            </div>
+          )}
+          {showServerSearchFeedback && serverSearch.isSuccess && (
+            <p role="status" className="text-connect-muted p-4 text-sm">
+              一致する公開サーバーはありません。
+            </p>
+          )}
           {scope === "servers" &&
             serverResults.map((server) => (
               <div
