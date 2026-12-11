@@ -1454,7 +1454,6 @@ export function FriendChatPanel({
 
   const updateDirectMessage = api.chat.updateMessage.useMutation({
     onSuccess: async () => {
-      setEditingMessage(null);
       setMessageContextMenu(null);
       setMessage(null);
       await Promise.all([
@@ -1486,7 +1485,6 @@ export function FriendChatPanel({
 
   const updateServerMessage = api.server.updateMessage.useMutation({
     onSuccess: async () => {
-      setEditingMessage(null);
       setMessageContextMenu(null);
       setServerMessage(null);
       await utils.server.getConversation.invalidate({
@@ -2281,20 +2279,26 @@ export function FriendChatPanel({
     event.preventDefault();
     if (!editingMessage?.content.trim()) return;
 
+    const input = {
+      content: editingMessage.content,
+      messageId: editingMessage.messageId,
+    };
+    const closeSubmittedEdit = () => {
+      setEditingMessage((current) =>
+        current === editingMessage ? null : current,
+      );
+    };
+
     if (editingMessage.kind === "direct") {
-      updateDirectMessage.mutate({
-        content: editingMessage.content,
-        messageId: editingMessage.messageId,
-      });
+      updateDirectMessage.mutate(input, { onSuccess: closeSubmittedEdit });
       return;
     }
 
     if (!selectedServer?.server.id || !canSendSelectedServerMessages) return;
-    updateServerMessage.mutate({
-      content: editingMessage.content,
-      messageId: editingMessage.messageId,
-      serverId: selectedServer.server.id,
-    });
+    updateServerMessage.mutate(
+      { ...input, serverId: selectedServer.server.id },
+      { onSuccess: closeSubmittedEdit },
+    );
   };
 
   const handleToggleServerMessagePin = (messageId: string) => {
