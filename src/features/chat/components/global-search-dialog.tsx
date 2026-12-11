@@ -61,6 +61,19 @@ function optionalMemberCount(value: string) {
     : undefined;
 }
 
+function getMemberRangeError(min: string, max: string) {
+  if (
+    (min && optionalMemberCount(min) === undefined) ||
+    (max && optionalMemberCount(max) === undefined)
+  ) {
+    return "人数は1〜250の整数で指定してください。";
+  }
+  if (min && max && Number(min) > Number(max)) {
+    return "最小人数は最大人数以下にしてください。";
+  }
+  return null;
+}
+
 export function GlobalSearchDialog({
   onOpenChange,
   onOpenDirect,
@@ -140,21 +153,14 @@ export function GlobalSearchDialog({
   const recommendations = api.friend.getRecommendedUsers.useQuery(undefined, {
     enabled: searchReady && scope === "people" && !hasPeopleQuery,
   });
-  const minMemberCount = optionalMemberCount(search.minMembers);
-  const maxMemberCount = optionalMemberCount(search.maxMembers);
+  const memberRangeError = getMemberRangeError(minMembers, maxMembers);
   const serverSearchReady =
-    searchReady &&
-    scope === "servers" &&
-    (!search.minMembers || minMemberCount !== undefined) &&
-    (!search.maxMembers || maxMemberCount !== undefined) &&
-    (minMemberCount === undefined ||
-      maxMemberCount === undefined ||
-      minMemberCount <= maxMemberCount);
+    searchReady && scope === "servers" && !memberRangeError;
   const serverSearch = api.server.searchPublic.useInfiniteQuery(
     {
       category: search.serverCategory || undefined,
-      maxMembers: maxMemberCount,
-      minMembers: minMemberCount,
+      maxMembers: optionalMemberCount(search.maxMembers),
+      minMembers: optionalMemberCount(search.minMembers),
       query: search.query.trim() || undefined,
       tags:
         search.serverTags.trim().length > 0
@@ -245,7 +251,7 @@ export function GlobalSearchDialog({
   const isLoading = {
     messages: messageSearch.isFetching,
     people: searchReady && peopleQuery.isFetching,
-    servers: serverSearch.isFetching,
+    servers: serverSearchReady && serverSearch.isFetching,
     saved: savedMessages.isFetching,
     matching: matchingHistory.isFetching,
   }[scope];
@@ -417,16 +423,14 @@ export function GlobalSearchDialog({
                   className="border-connect-ink/15 bg-connect-surface text-connect-ink mt-1 min-h-10 w-full rounded-md border px-3 text-sm"
                 />
               </label>
-              {minMembers &&
-                maxMembers &&
-                Number(minMembers) > Number(maxMembers) && (
-                  <p
-                    className="text-connect-danger col-span-2 text-xs"
-                    role="alert"
-                  >
-                    最小人数は最大人数以下にしてください。
-                  </p>
-                )}
+              {memberRangeError && (
+                <p
+                  className="text-connect-danger col-span-2 text-xs"
+                  role="alert"
+                >
+                  {memberRangeError}
+                </p>
+              )}
             </div>
           )}
         </div>
@@ -583,7 +587,7 @@ export function GlobalSearchDialog({
               一致する公開サーバーはありません。
             </p>
           )}
-          {scope === "servers" &&
+          {serverSearchReady &&
             serverResults.map((server) => (
               <div
                 key={server.id}
@@ -619,11 +623,11 @@ export function GlobalSearchDialog({
                 </button>
               </div>
             ))}
-          {scope === "servers" && serverSearch.hasNextPage && (
+          {serverSearchReady && serverSearch.hasNextPage && (
             <button
               type="button"
               onClick={() => void serverSearch.fetchNextPage()}
-              disabled={!searchReady || serverSearch.isFetchingNextPage}
+              disabled={serverSearch.isFetchingNextPage}
               className="border-connect-ink/15 bg-connect-surface hover:bg-connect-highlight mx-auto mt-3 block min-h-10 rounded-md border px-4 text-sm font-semibold disabled:opacity-50"
             >
               {serverSearch.isFetchingNextPage ? "読み込み中…" : "さらに表示"}

@@ -575,6 +575,48 @@ test("ユーザー検索では応答待ちや古い応答で別の人への申�
   }
 });
 
+test("公開サーバーの人数条件が無効な間は古い参加先を表示しない", async ({
+  page,
+}) => {
+  const server = await prisma.chatServer.create({
+    data: {
+      name: `range_${runId}`,
+      visibility: "PUBLIC",
+      createdById: memberId,
+      members: { create: { userId: memberId, role: "OWNER" } },
+    },
+  });
+  try {
+    await login(page);
+    await page.getByRole("button", { name: "横断検索", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "横断検索", exact: true });
+    await dialog.getByPlaceholder("キーワード").fill(server.name);
+    await dialog.getByRole("tab", { name: "公開サーバー" }).click();
+    const join = dialog.getByRole("button", { name: "参加", exact: true });
+    await expect(dialog.getByText(server.name, { exact: true })).toBeVisible();
+    await expect(join).toBeEnabled();
+
+    const min = dialog.getByLabel("最小人数");
+    await min.fill("251");
+    await expect(join).toHaveCount(0);
+    await expect(dialog.getByRole("alert")).toHaveText(
+      "人数は1〜250の整数で指定してください。",
+    );
+    await dialog.getByLabel("最大人数").fill("1");
+    await min.fill("2");
+    await expect(dialog.getByRole("alert")).toHaveText(
+      "最小人数は最大人数以下にしてください。",
+    );
+    await expect(join).toHaveCount(0);
+    await min.fill("1");
+    await expect(dialog.getByRole("alert")).toHaveCount(0);
+    await expect(dialog.getByText(server.name, { exact: true })).toBeVisible();
+    await expect(join).toBeEnabled();
+  } finally {
+    await prisma.chatServer.delete({ where: { id: server.id } });
+  }
+});
+
 test("公開サーバー検索が失敗しても条件を保って再試行し、0件と区別できる", async ({
   page,
 }) => {
