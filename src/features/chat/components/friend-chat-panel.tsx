@@ -973,6 +973,13 @@ export function FriendChatPanel({
       setProfileContextMenu(null);
     };
     const handleScroll = (event: Event) => {
+      if (
+        messageContextMenu &&
+        event.target instanceof Node &&
+        contextMenuRef.current?.contains(event.target)
+      )
+        return;
+
       const trigger = profileContextMenu?.trigger;
       if (
         !trigger?.isConnected ||
@@ -2170,7 +2177,7 @@ export function FriendChatPanel({
       kind: "direct",
       messageId: chatMessage.id,
       x: Math.max(8, Math.min(event.clientX, window.innerWidth - 192)),
-      y: Math.max(8, Math.min(event.clientY, window.innerHeight - 136)),
+      y: Math.max(8, event.clientY),
     });
   };
 
@@ -2186,7 +2193,7 @@ export function FriendChatPanel({
       kind: "server",
       messageId: chatMessage.id,
       x: Math.max(8, Math.min(event.clientX, window.innerWidth - 192)),
-      y: Math.max(8, Math.min(event.clientY, window.innerHeight - 144)),
+      y: Math.max(8, event.clientY),
     });
   };
 
@@ -4360,8 +4367,13 @@ export function FriendChatPanel({
       {messageContextMenu && messageContextTarget && (
         <div
           ref={contextMenuRef}
-          className="border-connect-ink/15 bg-connect-surface text-connect-ink fixed z-50 w-48 rounded-md border p-1 text-sm shadow-xl"
-          style={{ left: messageContextMenu.x, top: messageContextMenu.y }}
+          className="border-connect-ink/15 bg-connect-surface text-connect-ink fixed z-50 max-h-[calc(100dvh-1rem)] w-48 overflow-y-auto overscroll-contain rounded-md border p-1 text-sm shadow-xl"
+          style={{
+            left: messageContextMenu.x,
+            top: messageContextMenu.y,
+            // Shift up only by the overflow, using the menu's rendered height.
+            transform: `translateY(min(0px, calc(100dvh - ${messageContextMenu.y + 8}px - 100%)))`,
+          }}
           onClick={(event) => event.stopPropagation()}
           onKeyDown={(event) =>
             handleContextMenuKeyDown(event, () => setMessageContextMenu(null))

@@ -3440,6 +3440,54 @@ for (const kind of ["direct", "server"] as const) {
   });
 }
 
+for (const height of [720, 260]) {
+  test(`画面下部のメッセージ操作からポインターで編集を開ける (高さ${height}px)`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height });
+    const message = await prisma.serverMessage.create({
+      data: {
+        content: `menu-bottom-${runId}`,
+        senderId: ownerId,
+        serverId,
+        channelId,
+      },
+    });
+    try {
+      await login(page);
+      const row = page.locator("article").filter({ hasText: message.content });
+      const trigger = row.getByRole("button", { name: "メッセージ操作" });
+      await trigger.hover();
+      await trigger.click();
+      const menu = page.getByRole("menu");
+      await expect(menu).toBeVisible();
+      const bounds = await menu.boundingBox();
+      expect(bounds!.y).toBeGreaterThanOrEqual(0);
+      expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(height);
+      if (height === 260) {
+        expect(
+          await menu.evaluate((el) => el.scrollHeight - el.clientHeight),
+        ).toBeGreaterThan(0);
+        await menu.hover();
+        await page.mouse.wheel(0, height);
+        await expect
+          .poll(() => menu.evaluate((el) => el.scrollTop))
+          .toBeGreaterThan(0);
+      }
+      const edit = menu.getByRole("menuitem", { name: "編集", exact: true });
+      await expect(edit).toBeInViewport({ ratio: 1 });
+      await edit.click();
+      const editor = page.locator("article form textarea");
+      await expect(editor).toHaveValue(message.content);
+      await page
+        .getByRole("button", { name: "キャンセル", exact: true })
+        .click();
+    } finally {
+      await prisma.serverMessage.delete({ where: { id: message.id } });
+    }
+  });
+}
+
 test("会話を切り替えると返信先を解除し遅れた失敗でも別の会話へ戻さない", async ({
   page,
 }) => {
