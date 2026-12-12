@@ -105,7 +105,11 @@ const ChatComposerBase = forwardRef<ChatComposerHandle, ChatComposerProps>(
       flushPendingSave();
       setValue(storageKey ? readChatDraft(storageKey) : "");
 
-      return flushPendingSave;
+      window.addEventListener("pagehide", flushPendingSave);
+      return () => {
+        window.removeEventListener("pagehide", flushPendingSave);
+        flushPendingSave();
+      };
     }, [flushPendingSave, storageKey]);
 
     useImperativeHandle(

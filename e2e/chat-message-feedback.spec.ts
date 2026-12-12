@@ -3743,6 +3743,33 @@ test("ブラウザに購読が残っていてもサーバーで失効した通�
 });
 
 for (const kind of ["direct", "server"] as const) {
+  test(`${kind}で入力直後に再読み込みしても下書きの末尾を失わない`, async ({
+    page,
+  }) => {
+    await page.clock.install();
+    await openAttachmentConversation(page, kind);
+    if (kind === "server")
+      await page.setViewportSize({ width: 375, height: 667 });
+    const input = page.locator("textarea[data-chat-input]");
+    const draft = `draft-${kind}-${runId}`;
+    await input.fill(draft);
+    // Save the initial text, then reload before the next debounced save can run.
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
+    await input.press("End");
+    await page.keyboard.insertText("追記");
+    await expect(input).toHaveValue(`${draft}追記`);
+    await page.reload();
+    await page.clock.resume();
+    await expect(input).toHaveValue(`${draft}追記`);
+
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
+    await input.clear();
+    await page.reload();
+    await page.clock.resume();
+    await expect(input).toBeEnabled();
+    await expect(input).toHaveValue("");
+  });
+
   test(`${kind}の送信失敗後も新しい下書きを再読み込みで復元する`, async ({
     page,
   }) => {
