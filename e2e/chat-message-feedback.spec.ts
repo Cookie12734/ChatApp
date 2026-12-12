@@ -2562,6 +2562,88 @@ test("既読APIは双方向のブロックと共通レート制限を適用す�
   ).not.toBeNull();
 });
 
+for (const retry of [false, true]) {
+  const mode = retry ? "再試行" : "通常送信";
+  test(`グループ送信中に次の下書きを書いても送信済みの添付を持ち越さない（${mode}）`, async ({
+    page,
+  }) => {
+    await login(page);
+    const dialog = await openGroup(page);
+    if (retry) await page.setViewportSize({ width: 375, height: 667 });
+    const input = dialog.getByPlaceholder("グループへメッセージ");
+    const send = dialog.getByRole("button", { name: "送信", exact: true });
+    const remove = dialog.getByRole("button", { name: "添付を外す" });
+    const addLink = async (url: string) => {
+      await dialog.getByRole("button", { name: "URLカード" }).click();
+      await dialog.getByPlaceholder("https://…").fill(url);
+      await dialog.getByRole("button", { name: "追加", exact: true }).click();
+      await expect(remove).toHaveCount(1);
+    };
+    const first = `first-group-${retry}-${runId}`;
+    const next = `next-group-${retry}-${runId}`;
+    const firstUrl = `https://example.com/${first}`;
+    const nextUrl = `https://example.com/${next}`;
+    const endpoint = "**/api/trpc/**group.sendMessage**";
+    await input.fill(first);
+    await addLink(firstUrl);
+    if (retry) {
+      await page.route(endpoint, (route) => route.abort("failed"), {
+        times: 1,
+      });
+      await send.click();
+      await expect(
+        dialog.getByRole("status", { name: "操作結果" }),
+      ).toBeVisible();
+      await expect(input).toHaveValue(first);
+      await expect(remove).toHaveCount(1);
+    }
+
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route(
+      endpoint,
+      async (route) => {
+        const response = await route.fetch();
+        await gate;
+        await route.fulfill({ response });
+      },
+      { times: 1 },
+    );
+    try {
+      const request = page.waitForRequest(endpoint);
+      await send.click();
+      await request;
+      await expect(send).toBeDisabled();
+      await input.fill(next);
+    } finally {
+      release();
+    }
+    await expect(send).toBeEnabled();
+    await expect(
+      dialog.locator("article").filter({ hasText: first }),
+    ).toBeVisible();
+    await expect(input).toHaveValue(next);
+    await expect(remove).toHaveCount(0);
+    await addLink(nextUrl);
+    await input.press("Enter");
+    await expect(input).toHaveValue("");
+    await expect(remove).toHaveCount(0);
+    for (const [content, externalUrl] of [
+      [first, firstUrl],
+      [next, nextUrl],
+    ] as const) {
+      expect(
+        await prisma.groupMessage.findMany({
+          where: { groupId, content },
+          select: { attachments: { select: { externalUrl: true } } },
+        }),
+      ).toEqual([{ attachments: [{ externalUrl }] }]);
+    }
+  });
+}
+
 test("グループ送信の完了時に編集中の下書きを消さない", async ({ page }) => {
   await login(page);
   const dialog = await openGroup(page);
