@@ -2648,7 +2648,7 @@ test("グループ送信の完了時に編集中の下書きを消さない", as
   await login(page);
   const dialog = await openGroup(page);
   const input = dialog.getByPlaceholder("グループへメッセージ");
-  for (const edit of [false, true]) {
+  for (const action of ["unchanged", "edit", "reopen"]) {
     let releaseResponse!: () => void;
     const responseGate = new Promise<void>((resolve) => {
       releaseResponse = resolve;
@@ -2663,19 +2663,33 @@ test("グループ送信の完了時に編集中の下書きを消さない", as
       await responseGate;
       await route.fulfill({ response });
     });
-    const content = `draft-in-flight-${edit}-${runId}`;
+    const content = `draft-in-flight-${action}-${runId}`;
     await input.fill(content);
     await expect(
       dialog.getByRole("button", { name: "送信", exact: true }),
     ).toBeEnabled();
     await input.press("Enter");
     await started;
-    if (edit) {
-      await input.fill("次の文章");
-      // Even retyping the sent text is a new edit, not the submitted draft.
-      await input.fill(content);
+    const edit = action === "edit";
+    try {
+      if (edit) {
+        await input.fill("次の文章");
+        // Even retyping the sent text is a new edit, not the submitted draft.
+        await input.fill(content);
+      } else if (action === "reopen") {
+        await page.setViewportSize({ width: 375, height: 667 });
+        await dialog
+          .getByRole("button", { name: "グループ一覧", exact: true })
+          .click();
+        await expect(input).toHaveCount(0);
+        await dialog
+          .getByRole("button", { name: new RegExp(`audit-group-${runId}`) })
+          .click();
+        await expect(input).toHaveValue(content);
+      }
+    } finally {
+      releaseResponse();
     }
-    releaseResponse();
     if (edit)
       await expect(
         dialog.getByRole("button", { name: "送信", exact: true }),
@@ -2688,6 +2702,73 @@ test("グループ送信の完了時に編集中の下書きを消さない", as
       ),
     ).toBe(edit ? content : null);
     await page.unroute("**/api/trpc/**group.sendMessage**");
+  }
+});
+
+test("グループ送信中に会話を切り替えても送信済みの本文だけを下書きから消す", async ({
+  page,
+}) => {
+  const otherName = `other-draft-${runId}`;
+  const other = await prisma.groupConversation.create({
+    data: {
+      createdById: ownerId,
+      name: otherName,
+      members: {
+        create: [{ userId: ownerId, role: "OWNER" }, { userId: memberId }],
+      },
+    },
+  });
+  try {
+    await login(page);
+    const dialog = await openGroup(page);
+    const input = dialog.getByPlaceholder("グループへメッセージ");
+    const original = dialog.getByRole("button", {
+      name: new RegExp(`audit-group-${runId}`),
+    });
+    const otherGroup = dialog.getByRole("button", {
+      name: new RegExp(otherName),
+    });
+    await original.click();
+    await expect(input).toHaveValue("");
+    const endpoint = "**/api/trpc/**group.sendMessage**";
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route(
+      endpoint,
+      async (route) => {
+        const response = await route.fetch();
+        await gate;
+        await route.fulfill({ response });
+      },
+      { times: 1 },
+    );
+    const content = `sent-before-switch-${runId}`;
+    await input.fill(content);
+    try {
+      const request = page.waitForRequest(endpoint);
+      await input.press("Enter");
+      await request;
+      await otherGroup.click();
+      await expect(input).toHaveValue("");
+      await input.fill("別の会話の下書き");
+    } finally {
+      release();
+    }
+    await expect(
+      dialog.getByRole("button", { name: "送信", exact: true }),
+    ).toBeEnabled();
+    await expect(input).toHaveValue("別の会話の下書き");
+    await original.click();
+    await expect(
+      dialog.locator("article").filter({ hasText: content }),
+    ).toHaveCount(1);
+    await expect(input).toHaveValue("");
+    await otherGroup.click();
+    await expect(input).toHaveValue("別の会話の下書き");
+  } finally {
+    await prisma.groupConversation.delete({ where: { id: other.id } });
   }
 });
 
@@ -3761,6 +3842,8 @@ for (const kind of ["direct", "server"] as const) {
     await page.reload();
     await page.clock.resume();
     await expect(input).toHaveValue(`${draft}追記`);
+    // The draft can restore before the conversation grants permission to send.
+    await expect(input).toBeEnabled();
 
     await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
     await input.clear();
