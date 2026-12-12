@@ -77,12 +77,18 @@ type PendingAttachment = {
 type GroupSend = {
   attempt: MessageSendAttempt;
   retry?: {
-    draft: string;
+    storedDraft: string;
     attachments: PendingAttachment[];
-    replyTo?: { content: string; id: string };
+    replyToId?: string;
     error?: string;
   };
 };
+
+// Textareas normalize CR to LF, so this header cannot collide with typed text.
+// Keep the ID and body in one write, without storing another user's message.
+function groupDraftValue(text: string, replyToId?: string) {
+  return text && replyToId ? `\rreply:${replyToId}\n${text}` : text;
+}
 
 function groupLabel(group: {
   members: Array<{ user: { name: string | null; userId: string } }>;
@@ -120,7 +126,7 @@ export function GroupDmDialog({
   const [selectedFriendIds, setSelectedFriendIds] = useState<string[]>([]);
   const [groupName, setGroupName] = useState("");
   const [draft, setDraft] = useState("");
-  const [replyTo, setReplyTo] = useState<{ content: string; id: string }>();
+  const [replyToId, setReplyToId] = useState<string>();
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
   const [urlDraft, setUrlDraft] = useState("");
   const [showUrlInput, setShowUrlInput] = useState(false);
@@ -141,7 +147,7 @@ export function GroupDmDialog({
     () => groups.data?.pages.flatMap((page) => page.groups) ?? [],
     [groups.data],
   );
-  const pendingDraftGroupId = useRef<string | null>(null);
+  const pendingDraft = useRef<{ key: string; value: string } | null>(null);
   const uploadRequest = useRef<AbortController | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const focusDraftAfterMenu = useRef(false);
@@ -214,6 +220,10 @@ export function GroupDmDialog({
     () => [...(visiblePages ?? [])].reverse().flatMap((page) => page.messages),
     [visiblePages],
   );
+  const replyTo = replyToId
+    ? messages.find((item) => item.id === replyToId)
+    : undefined;
+  const missingReply = Boolean(replyToId && !replyTo);
   const viewport = useMessageViewport({
     conversationKey: open ? (selectedGroupId ?? null) : null,
     latestMessageId: messages.at(-1)?.id,
@@ -283,14 +293,16 @@ export function GroupDmDialog({
   }, [groupList, selectedGroupId]);
 
   useLayoutEffect(() => {
-    const text = draftStorageKey ? readChatDraft(draftStorageKey) : "";
+    const stored = draftStorageKey ? readChatDraft(draftStorageKey) : "";
+    const header = /^\rreply:([^\n]+)\n/.exec(stored);
+    const text = header ? stored.slice(header[0].length) : stored;
     const send = draftStorageKey
       ? sendAttempts.current.get(draftStorageKey)
       : undefined;
-    if (send?.retry && send.retry.draft !== text) delete send.retry;
+    if (send?.retry && send.retry.storedDraft !== stored) delete send.retry;
     const retry = send?.retry?.error !== undefined ? send.retry : undefined;
     setDraft(text);
-    setReplyTo(retry?.replyTo);
+    setReplyToId(retry?.replyToId ?? header?.[1]);
     setAttachments(retry?.attachments ?? []);
     setMessage(retry?.error);
     setUrlDraft("");
@@ -314,14 +326,18 @@ export function GroupDmDialog({
     if (send) delete send.retry;
   };
 
-  const updateDraft = (value: string) => {
+  const updateDraft = (value: string, nextReplyId: string | undefined) => {
     discardRetry();
-    // Only editing the submitted conversation supersedes its pending draft.
-    if (pendingDraftGroupId.current === selectedGroupId)
-      pendingDraftGroupId.current = null;
     setDraft(value);
+    setReplyToId(nextReplyId);
     if (!draftStorageKey) return;
-    writeChatDraft(draftStorageKey, value);
+    const stored = groupDraftValue(value, nextReplyId);
+    if (pendingDraft.current?.key === draftStorageKey) {
+      // Selecting the next reply alone must not keep the submitted text.
+      if (value !== draft) pendingDraft.current = null;
+      else pendingDraft.current.value = stored;
+    }
+    writeChatDraft(draftStorageKey, stored);
   };
 
   const attachmentsDisabled =
@@ -379,23 +395,21 @@ export function GroupDmDialog({
     }
   };
 
+  const sendDisabled =
+    missingReply ||
+    isUploading ||
+    sendMessage.isPending ||
+    (!draft.trim() && attachments.length === 0);
+
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (
-      !selectedGroupId ||
-      !draftStorageKey ||
-      isUploading ||
-      sendMessage.isPending ||
-      (!draft.trim() && attachments.length === 0)
-    )
-      return;
+    if (!selectedGroupId || !draftStorageKey || sendDisabled) return;
     const groupId = selectedGroupId;
     const targetKey = draftStorageKey;
-    pendingDraftGroupId.current = groupId;
     const payload = {
       attachmentIds: attachments.map(({ id }) => id),
       content: draft.trim() || "添付ファイル",
-      replyToId: replyTo?.id,
+      replyToId,
     };
     const attempt = getMessageSendAttempt(
       sendAttempts.current.get(targetKey)?.attempt,
@@ -404,7 +418,12 @@ export function GroupDmDialog({
         conversationId: groupId,
       },
     );
-    const send: GroupSend = { attempt, retry: { draft, attachments, replyTo } };
+    const storedDraft = groupDraftValue(draft, replyToId);
+    pendingDraft.current = { key: targetKey, value: storedDraft };
+    const send: GroupSend = {
+      attempt,
+      retry: { storedDraft, attachments, replyToId },
+    };
     sendAttempts.current.set(targetKey, send);
     setMessage(undefined);
     sendMessage.mutate(
@@ -413,8 +432,9 @@ export function GroupDmDialog({
         onSuccess: () => {
           if (sendAttempts.current.get(targetKey) === send)
             sendAttempts.current.delete(targetKey);
-          const unchanged = pendingDraftGroupId.current === groupId;
-          if (unchanged && readChatDraft(targetKey) === draft)
+          const pending = pendingDraft.current;
+          const unchanged = pending?.key === targetKey;
+          if (unchanged && readChatDraft(targetKey) === pending.value)
             writeChatDraft(targetKey, "");
           if (activeDraftKeyRef.current === targetKey) {
             if (payload.attachmentIds.length > 0) {
@@ -424,8 +444,8 @@ export function GroupDmDialog({
             }
             if (unchanged) {
               setDraft((current) => (current === draft ? "" : current));
-              setReplyTo((current) =>
-                current === replyTo ? undefined : current,
+              setReplyToId((current) =>
+                current === replyToId ? undefined : current,
               );
             }
           }
@@ -437,12 +457,12 @@ export function GroupDmDialog({
           if (activeDraftKeyRef.current !== targetKey) return;
           if (send.retry) {
             setAttachments(send.retry.attachments);
-            setReplyTo(send.retry.replyTo);
+            setReplyToId(send.retry.replyToId);
           }
           setMessage(error.message);
         },
         onSettled: () => {
-          pendingDraftGroupId.current = null;
+          pendingDraft.current = null;
         },
       },
     );
@@ -768,13 +788,7 @@ export function GroupDmDialog({
                           <div className="flex shrink-0 gap-1">
                             <button
                               type="button"
-                              onClick={() => {
-                                discardRetry();
-                                setReplyTo({
-                                  content: chatMessage.content,
-                                  id: chatMessage.id,
-                                });
-                              }}
+                              onClick={() => updateDraft(draft, chatMessage.id)}
                               className="hover:bg-connect-highlight flex h-11 w-11 items-center justify-center rounded-md"
                               aria-label="返信"
                             >
@@ -819,6 +833,7 @@ export function GroupDmDialog({
                                           0,
                                           1000,
                                         ),
+                                        replyToId,
                                       );
                                       focusDraftAfterMenu.current = true;
                                     }}
@@ -883,16 +898,21 @@ export function GroupDmDialog({
             </div>
             {selectedGroupId && (
               <form onSubmit={submit} className="p-3" noValidate>
-                {replyTo && (
+                {replyToId && (
                   <div className="bg-connect-highlight border-connect-ink/15 flex items-center justify-between rounded-t-md border px-3 py-2 text-sm">
-                    <span className="truncate">返信: {replyTo.content}</span>
+                    {replyTo ? (
+                      <span className="truncate">返信: {replyTo.content}</span>
+                    ) : (
+                      <span role="status">
+                        {conversation.isPending
+                          ? "返信先を確認中…"
+                          : "返信先を確認できません。選び直すか、返信を解除してください。"}
+                      </span>
+                    )}
                     <button
                       type="button"
-                      onClick={() => {
-                        discardRetry();
-                        setReplyTo(undefined);
-                      }}
-                      className="flex h-9 w-9 items-center justify-center"
+                      onClick={() => updateDraft(draft, undefined)}
+                      className="flex h-11 w-11 shrink-0 items-center justify-center"
                       aria-label="返信を解除"
                     >
                       <X className="h-4 w-4" />
@@ -951,7 +971,7 @@ export function GroupDmDialog({
                 )}
                 <div
                   data-chat-composer
-                  className={`border-connect-ink/15 bg-connect-surface flex items-end gap-2 border p-2 ${replyTo || attachments.length > 0 || showUrlInput ? "rounded-b-md" : "rounded-md"}`}
+                  className={`border-connect-ink/15 bg-connect-surface flex items-end gap-2 border p-2 ${replyToId || attachments.length > 0 || showUrlInput ? "rounded-b-md" : "rounded-md"}`}
                 >
                   <label
                     className="hover:bg-connect-highlight flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-md"
@@ -998,7 +1018,9 @@ export function GroupDmDialog({
                       }
                     }}
                     value={draft}
-                    onChange={(event) => updateDraft(event.target.value)}
+                    onChange={(event) =>
+                      updateDraft(event.target.value, replyToId)
+                    }
                     maxLength={1000}
                     rows={1}
                     placeholder="グループへメッセージ"
@@ -1006,12 +1028,7 @@ export function GroupDmDialog({
                   />
                   <button
                     type="submit"
-                    disabled={
-                      !draftStorageKey ||
-                      isUploading ||
-                      sendMessage.isPending ||
-                      (!draft.trim() && attachments.length === 0)
-                    }
+                    disabled={!draftStorageKey || sendDisabled}
                     className="bg-connect-action text-connect-surface hover:bg-connect-action-hover flex h-10 w-10 shrink-0 items-center justify-center rounded-md disabled:opacity-50"
                     aria-label="送信"
                   >
