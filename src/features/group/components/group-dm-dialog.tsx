@@ -380,14 +380,17 @@ export function GroupDmDialog({
         onSuccess: () => {
           if (sendAttempts.current.get(groupId) === attempt)
             sendAttempts.current.delete(groupId);
-          if (
-            activeDraftKeyRef.current === targetKey &&
-            draftRevision.current === revision
-          ) {
-            setDraft("");
-            setReplyTo(undefined);
-            setAttachments([]);
-            if (targetKey) writeChatDraft(targetKey, "");
+          if (activeDraftKeyRef.current === targetKey) {
+            if (payload.attachmentIds.length > 0) {
+              setAttachments((current) =>
+                current.filter(({ id }) => !payload.attachmentIds.includes(id)),
+              );
+            }
+            if (draftRevision.current === revision) {
+              setDraft("");
+              setReplyTo(undefined);
+              if (targetKey) writeChatDraft(targetKey, "");
+            }
           }
           void utils.group.getConversation.invalidate({ groupId });
           void utils.group.list.invalidate();
