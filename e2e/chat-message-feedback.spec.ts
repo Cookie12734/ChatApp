@@ -3853,6 +3853,76 @@ for (const kind of ["direct", "server"] as const) {
     await expect(input).toHaveValue("");
   });
 
+  test(`${kind}で会話を切り替えた後の送信失敗は下書きが空のときだけ本文を戻す`, async ({
+    page,
+  }) => {
+    await login(page);
+    await page.goto("/");
+    const input = page.locator("textarea[data-chat-input]");
+    const openDirect = async () => {
+      await page.getByRole("link", { name: "connect", exact: true }).click();
+      await page
+        .getByRole("button", { name: /E2E Member/ })
+        .first()
+        .click();
+      await expect(input).toHaveAttribute("placeholder", /E2E Member/);
+    };
+    const openServer = async () => {
+      await page.getByRole("button", { name: serverName, exact: true }).click();
+      await page.getByRole("button", { name: "general", exact: true }).click();
+      await expect(input).toHaveAttribute("placeholder", /#general/);
+    };
+    const openOriginal = kind === "direct" ? openDirect : openServer;
+    const openOther = kind === "direct" ? openServer : openDirect;
+    const procedure =
+      kind === "direct" ? "chat.sendMessage" : "server.sendMessage";
+    const endpoint = `**/api/trpc/**${procedure}**`;
+    const key = `connect:draft:${ownerId}:${kind}:${kind === "direct" ? memberId : channelId}`;
+    const readDraft = () =>
+      page.evaluate((key) => localStorage.getItem(key), key);
+    await openOriginal();
+    for (const nextDraft of ["", "次に送る文章"]) {
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      await page.route(
+        endpoint,
+        async (route) => {
+          await gate;
+          await route.abort("failed");
+        },
+        { times: 1 },
+      );
+      const content = `failed-${kind}-${runId}-${nextDraft ? "edited" : "retry"}`;
+      await input.fill(content);
+      const requested = page.waitForRequest(endpoint);
+      await input.press("Enter");
+      const request = await requested;
+      try {
+        await expect(input).toHaveValue("");
+        if (nextDraft) await input.fill(nextDraft);
+        await openOther();
+        await input.fill("別の会話の下書き");
+        await expect.poll(readDraft).toBe(nextDraft || null);
+      } finally {
+        release();
+      }
+      await expect.poll(() => request.failure()).toBeTruthy();
+      await expect(input).toHaveValue("別の会話の下書き");
+      await expect.poll(readDraft).toBe(nextDraft || content);
+      await openOriginal();
+      await expect(input).toHaveValue(nextDraft || content);
+      if (!nextDraft) {
+        await input.press("Enter");
+        await expect(
+          page.locator("article:not([aria-live])").filter({ hasText: content }),
+        ).toHaveCount(1);
+        await expect(input).toHaveValue("");
+      }
+    }
+  });
+
   test(`${kind}の送信失敗後も新しい下書きを再読み込みで復元する`, async ({
     page,
   }) => {

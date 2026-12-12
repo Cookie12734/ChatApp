@@ -72,7 +72,7 @@ import {
   getMessageSendAttempt,
   type MessageSendAttempt,
 } from "../message-send-attempt";
-import { writeChatDraft } from "../draft-storage";
+import { readChatDraft, writeChatDraft } from "../draft-storage";
 import { sortFriendsByLatestMessage } from "../friend-overview";
 import { useMessageViewport } from "~/features/chat/components/use-message-viewport";
 import { matchesFriendSearch } from "~/features/chat/friend-search";
@@ -1920,10 +1920,7 @@ export function FriendChatPanel({
             setDirectAttachments(activeAttachments);
             setMessage(getErrorMessage(error));
             setReplyTarget(activeReply);
-          } else if (
-            selectedFriendIdRef.current !== friendId &&
-            directDraftKey
-          ) {
+          } else if (directDraftKey && !readChatDraft(directDraftKey)) {
             writeChatDraft(directDraftKey, content);
           }
         },
@@ -2016,10 +2013,7 @@ export function FriendChatPanel({
             setServerAttachments(activeAttachments);
             setServerMessage(getErrorMessage(error));
             setReplyTarget(activeReply);
-          } else if (
-            selectedServerChannelIdRef.current !== channelId &&
-            serverDraftKey
-          ) {
+          } else if (serverDraftKey && !readChatDraft(serverDraftKey)) {
             writeChatDraft(serverDraftKey, content);
           }
         },
