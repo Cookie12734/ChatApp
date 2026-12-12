@@ -131,7 +131,7 @@ export function GroupDmDialog({
     () => groups.data?.pages.flatMap((page) => page.groups) ?? [],
     [groups.data],
   );
-  const draftRevision = useRef(0);
+  const pendingDraftGroupId = useRef<string | null>(null);
   const uploadRequest = useRef<AbortController | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const focusDraftAfterMenu = useRef(false);
@@ -273,7 +273,6 @@ export function GroupDmDialog({
   }, [groupList, selectedGroupId]);
 
   useEffect(() => {
-    draftRevision.current += 1;
     setDraft(draftStorageKey ? readChatDraft(draftStorageKey) : "");
     setReplyTo(undefined);
     setAttachments([]);
@@ -291,7 +290,9 @@ export function GroupDmDialog({
   }, [draftStorageKey, open]);
 
   const updateDraft = (value: string) => {
-    draftRevision.current += 1;
+    // Only editing the submitted conversation supersedes its pending draft.
+    if (pendingDraftGroupId.current === selectedGroupId)
+      pendingDraftGroupId.current = null;
     setDraft(value);
     if (!draftStorageKey) return;
     writeChatDraft(draftStorageKey, value);
@@ -362,7 +363,7 @@ export function GroupDmDialog({
       return;
     const groupId = selectedGroupId;
     const targetKey = draftStorageKey;
-    const revision = draftRevision.current;
+    pendingDraftGroupId.current = groupId;
     const payload = {
       attachmentIds: attachments.map(({ id }) => id),
       content: draft.trim() || "添付ファイル",
@@ -380,16 +381,20 @@ export function GroupDmDialog({
         onSuccess: () => {
           if (sendAttempts.current.get(groupId) === attempt)
             sendAttempts.current.delete(groupId);
+          const unchanged = pendingDraftGroupId.current === groupId;
+          if (unchanged && targetKey && readChatDraft(targetKey) === draft)
+            writeChatDraft(targetKey, "");
           if (activeDraftKeyRef.current === targetKey) {
             if (payload.attachmentIds.length > 0) {
               setAttachments((current) =>
                 current.filter(({ id }) => !payload.attachmentIds.includes(id)),
               );
             }
-            if (draftRevision.current === revision) {
-              setDraft("");
-              setReplyTo(undefined);
-              if (targetKey) writeChatDraft(targetKey, "");
+            if (unchanged) {
+              setDraft((current) => (current === draft ? "" : current));
+              setReplyTo((current) =>
+                current === replyTo ? undefined : current,
+              );
             }
           }
           void utils.group.getConversation.invalidate({ groupId });
@@ -398,6 +403,9 @@ export function GroupDmDialog({
         onError: (error) => {
           if (activeDraftKeyRef.current === targetKey)
             setMessage(error.message);
+        },
+        onSettled: () => {
+          pendingDraftGroupId.current = null;
         },
       },
     );
