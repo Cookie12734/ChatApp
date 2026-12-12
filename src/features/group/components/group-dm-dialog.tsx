@@ -74,6 +74,16 @@ type PendingAttachment = {
   url: string;
 };
 
+type GroupSend = {
+  attempt: MessageSendAttempt;
+  retry?: {
+    draft: string;
+    attachments: PendingAttachment[];
+    replyTo?: { content: string; id: string };
+    error?: string;
+  };
+};
+
 function groupLabel(group: {
   members: Array<{ user: { name: string | null; userId: string } }>;
   name: string | null;
@@ -135,7 +145,7 @@ export function GroupDmDialog({
   const uploadRequest = useRef<AbortController | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const focusDraftAfterMenu = useRef(false);
-  const sendAttempts = useRef(new Map<string, MessageSendAttempt>());
+  const sendAttempts = useRef(new Map<string, GroupSend>());
   const eventQueue = useRef(createMessageEventQueue());
   const draftStorageKey =
     groups.data?.pages[0]?.currentUserId && selectedGroupId
@@ -272,10 +282,17 @@ export function GroupDmDialog({
     }
   }, [groupList, selectedGroupId]);
 
-  useEffect(() => {
-    setDraft(draftStorageKey ? readChatDraft(draftStorageKey) : "");
-    setReplyTo(undefined);
-    setAttachments([]);
+  useLayoutEffect(() => {
+    const text = draftStorageKey ? readChatDraft(draftStorageKey) : "";
+    const send = draftStorageKey
+      ? sendAttempts.current.get(draftStorageKey)
+      : undefined;
+    if (send?.retry && send.retry.draft !== text) delete send.retry;
+    const retry = send?.retry?.error !== undefined ? send.retry : undefined;
+    setDraft(text);
+    setReplyTo(retry?.replyTo);
+    setAttachments(retry?.attachments ?? []);
+    setMessage(retry?.error);
     setUrlDraft("");
     setShowUrlInput(false);
   }, [draftStorageKey]);
@@ -289,7 +306,16 @@ export function GroupDmDialog({
     };
   }, [draftStorageKey, open]);
 
+  // Keep the idempotency key, but never restore an older selection over an edit.
+  const discardRetry = () => {
+    const send = draftStorageKey
+      ? sendAttempts.current.get(draftStorageKey)
+      : undefined;
+    if (send) delete send.retry;
+  };
+
   const updateDraft = (value: string) => {
+    discardRetry();
     // Only editing the submitted conversation supersedes its pending draft.
     if (pendingDraftGroupId.current === selectedGroupId)
       pendingDraftGroupId.current = null;
@@ -336,6 +362,7 @@ export function GroupDmDialog({
         throw new Error(result.message ?? failureMessage);
       }
       const attachment = result.attachment;
+      discardRetry();
       setAttachments((current) => [...current, attachment].slice(0, 4));
       if (kind === "url") {
         setUrlDraft("");
@@ -356,6 +383,7 @@ export function GroupDmDialog({
     event.preventDefault();
     if (
       !selectedGroupId ||
+      !draftStorageKey ||
       isUploading ||
       sendMessage.isPending ||
       (!draft.trim() && attachments.length === 0)
@@ -369,20 +397,24 @@ export function GroupDmDialog({
       content: draft.trim() || "添付ファイル",
       replyToId: replyTo?.id,
     };
-    const attempt = getMessageSendAttempt(sendAttempts.current.get(groupId), {
-      ...payload,
-      conversationId: groupId,
-    });
-    sendAttempts.current.set(groupId, attempt);
+    const attempt = getMessageSendAttempt(
+      sendAttempts.current.get(targetKey)?.attempt,
+      {
+        ...payload,
+        conversationId: groupId,
+      },
+    );
+    const send: GroupSend = { attempt, retry: { draft, attachments, replyTo } };
+    sendAttempts.current.set(targetKey, send);
     setMessage(undefined);
     sendMessage.mutate(
       { ...payload, clientId: attempt.clientId, groupId },
       {
         onSuccess: () => {
-          if (sendAttempts.current.get(groupId) === attempt)
-            sendAttempts.current.delete(groupId);
+          if (sendAttempts.current.get(targetKey) === send)
+            sendAttempts.current.delete(targetKey);
           const unchanged = pendingDraftGroupId.current === groupId;
-          if (unchanged && targetKey && readChatDraft(targetKey) === draft)
+          if (unchanged && readChatDraft(targetKey) === draft)
             writeChatDraft(targetKey, "");
           if (activeDraftKeyRef.current === targetKey) {
             if (payload.attachmentIds.length > 0) {
@@ -401,8 +433,13 @@ export function GroupDmDialog({
           void utils.group.list.invalidate();
         },
         onError: (error) => {
-          if (activeDraftKeyRef.current === targetKey)
-            setMessage(error.message);
+          if (send.retry) send.retry.error = error.message;
+          if (activeDraftKeyRef.current !== targetKey) return;
+          if (send.retry) {
+            setAttachments(send.retry.attachments);
+            setReplyTo(send.retry.replyTo);
+          }
+          setMessage(error.message);
         },
         onSettled: () => {
           pendingDraftGroupId.current = null;
@@ -731,12 +768,13 @@ export function GroupDmDialog({
                           <div className="flex shrink-0 gap-1">
                             <button
                               type="button"
-                              onClick={() =>
+                              onClick={() => {
+                                discardRetry();
                                 setReplyTo({
                                   content: chatMessage.content,
                                   id: chatMessage.id,
-                                })
-                              }
+                                });
+                              }}
                               className="hover:bg-connect-highlight flex h-11 w-11 items-center justify-center rounded-md"
                               aria-label="返信"
                             >
@@ -850,7 +888,10 @@ export function GroupDmDialog({
                     <span className="truncate">返信: {replyTo.content}</span>
                     <button
                       type="button"
-                      onClick={() => setReplyTo(undefined)}
+                      onClick={() => {
+                        discardRetry();
+                        setReplyTo(undefined);
+                      }}
                       className="flex h-9 w-9 items-center justify-center"
                       aria-label="返信を解除"
                     >
@@ -873,11 +914,12 @@ export function GroupDmDialog({
                         {attachment.fileName}
                         <button
                           type="button"
-                          onClick={() =>
+                          onClick={() => {
+                            discardRetry();
                             setAttachments((current) =>
                               current.filter(({ id }) => id !== attachment.id),
-                            )
-                          }
+                            );
+                          }}
                           aria-label="添付を外す"
                         >
                           <X className="h-3 w-3" />
@@ -965,6 +1007,7 @@ export function GroupDmDialog({
                   <button
                     type="submit"
                     disabled={
+                      !draftStorageKey ||
                       isUploading ||
                       sendMessage.isPending ||
                       (!draft.trim() && attachments.length === 0)

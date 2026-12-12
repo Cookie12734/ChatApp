@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import bcrypt from "bcryptjs";
 import sharp from "sharp";
 import { createTRPCClient, httpLink } from "@trpc/client";
@@ -2562,6 +2562,15 @@ test("既読APIは双方向のブロックと共通レート制限を適用す�
   ).not.toBeNull();
 });
 
+async function addGroupLink(dialog: Locator, url: string) {
+  await dialog.getByRole("button", { name: "URLカード" }).click();
+  await dialog.getByPlaceholder("https://…").fill(url);
+  await dialog.getByRole("button", { name: "追加", exact: true }).click();
+  await expect(dialog.getByRole("button", { name: "添付を外す" })).toHaveCount(
+    1,
+  );
+}
+
 for (const retry of [false, true]) {
   const mode = retry ? "再試行" : "通常送信";
   test(`グループ送信中に次の下書きを書いても送信済みの添付を持ち越さない（${mode}）`, async ({
@@ -2573,19 +2582,13 @@ for (const retry of [false, true]) {
     const input = dialog.getByPlaceholder("グループへメッセージ");
     const send = dialog.getByRole("button", { name: "送信", exact: true });
     const remove = dialog.getByRole("button", { name: "添付を外す" });
-    const addLink = async (url: string) => {
-      await dialog.getByRole("button", { name: "URLカード" }).click();
-      await dialog.getByPlaceholder("https://…").fill(url);
-      await dialog.getByRole("button", { name: "追加", exact: true }).click();
-      await expect(remove).toHaveCount(1);
-    };
     const first = `first-group-${retry}-${runId}`;
     const next = `next-group-${retry}-${runId}`;
     const firstUrl = `https://example.com/${first}`;
     const nextUrl = `https://example.com/${next}`;
     const endpoint = "**/api/trpc/**group.sendMessage**";
     await input.fill(first);
-    await addLink(firstUrl);
+    await addGroupLink(dialog, firstUrl);
     if (retry) {
       await page.route(endpoint, (route) => route.abort("failed"), {
         times: 1,
@@ -2626,7 +2629,7 @@ for (const retry of [false, true]) {
     ).toBeVisible();
     await expect(input).toHaveValue(next);
     await expect(remove).toHaveCount(0);
-    await addLink(nextUrl);
+    await addGroupLink(dialog, nextUrl);
     await input.press("Enter");
     await expect(input).toHaveValue("");
     await expect(remove).toHaveCount(0);
@@ -2705,19 +2708,23 @@ test("グループ送信の完了時に編集中の下書きを消さない", as
   }
 });
 
-test("グループ送信中に会話を切り替えても送信済みの本文だけを下書きから消す", async ({
-  page,
-}) => {
-  const otherName = `other-draft-${runId}`;
-  const other = await prisma.groupConversation.create({
+function createOtherGroup(name: string) {
+  return prisma.groupConversation.create({
     data: {
       createdById: ownerId,
-      name: otherName,
+      name,
       members: {
         create: [{ userId: ownerId, role: "OWNER" }, { userId: memberId }],
       },
     },
   });
+}
+
+test("グループ送信中に会話を切り替えても送信済みの本文だけを下書きから消す", async ({
+  page,
+}) => {
+  const otherName = `other-draft-${runId}`;
+  const other = await createOtherGroup(otherName);
   try {
     await login(page);
     const dialog = await openGroup(page);
@@ -2769,6 +2776,147 @@ test("グループ送信中に会話を切り替えても送信済みの本文�
     await expect(input).toHaveValue("別の会話の下書き");
   } finally {
     await prisma.groupConversation.delete({ where: { id: other.id } });
+  }
+});
+
+test("グループ送信の応答を別の会話で失っても添付と返信を含めて重複なく再送できる", async ({
+  page,
+}) => {
+  const otherName = `other-retry-${runId}`;
+  const other = await createOtherGroup(otherName);
+  try {
+    // Use the second participant so these switches don't share the owner's
+    // group-list request budget with the pagination tests.
+    await login(page, memberEmail);
+    const dialog = await openGroup(page);
+    const input = dialog.getByPlaceholder("グループへメッセージ");
+    const send = dialog.getByRole("button", { name: "送信", exact: true });
+    const remove = dialog.getByRole("button", { name: "添付を外す" });
+    const reply = dialog.getByRole("button", { name: "返信を解除" });
+    const original = dialog.getByRole("button", {
+      name: new RegExp(`audit-group-${runId}`),
+    });
+    const otherGroup = dialog.getByRole("button", {
+      name: new RegExp(otherName),
+    });
+    await original.click();
+    await dialog
+      .locator("article")
+      .last()
+      .getByRole("button", { name: "返信", exact: true })
+      .click();
+    const content = `retry-attachment-${runId}`;
+    await input.fill(content);
+    await addGroupLink(dialog, `https://example.com/${content}`);
+    await expect(reply).toBeVisible();
+
+    const endpoint = "**/api/trpc/**group.sendMessage**";
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route(
+      endpoint,
+      async (route) => {
+        await route.fetch();
+        await gate;
+        await route.abort("failed");
+      },
+      { times: 1 },
+    );
+    const first = page.waitForRequest(endpoint);
+    try {
+      await input.press("Enter");
+      await first;
+      await otherGroup.click();
+      await expect(input).toHaveValue("");
+      await input.fill("別の会話の新しい下書き");
+      await expect(send).toBeDisabled();
+    } finally {
+      release();
+    }
+    await expect(send).toBeEnabled();
+    await expect(input).toHaveValue("別の会話の新しい下書き");
+    await expect(remove).toHaveCount(0);
+    await expect(reply).toHaveCount(0);
+    await expect(dialog.getByRole("status", { name: "操作結果" })).toHaveCount(
+      0,
+    );
+    await original.click();
+    await expect(input).toHaveValue(content);
+    await expect(
+      dialog.getByRole("status", { name: "操作結果" }),
+    ).toBeVisible();
+    await expect(remove).toHaveCount(1);
+    await expect(reply).toBeVisible();
+    const retry = page.waitForRequest(endpoint);
+    await send.click();
+    await expect(input).toHaveValue("");
+    expect(
+      await prisma.groupMessage.count({ where: { groupId, content } }),
+    ).toBe(1);
+    expect((await retry).postData()).toBe((await first).postData());
+    await expect(remove).toHaveCount(0);
+    await expect(reply).toHaveCount(0);
+    await otherGroup.click();
+    await expect(input).toHaveValue("別の会話の新しい下書き");
+  } finally {
+    await prisma.groupConversation.delete({ where: { id: other.id } });
+  }
+});
+
+test("スマホで送信失敗前にグループを開き直すと未編集のときだけ添付を戻す", async ({
+  page,
+}) => {
+  await login(page, memberEmail);
+  const dialog = await openGroup(page);
+  await page.setViewportSize({ width: 375, height: 812 });
+  const input = dialog.getByPlaceholder("グループへメッセージ");
+  const remove = dialog.getByRole("button", { name: "添付を外す" });
+  const endpoint = "**/api/trpc/**group.sendMessage**";
+  const reopen = async () => {
+    await dialog
+      .getByRole("button", { name: "グループ一覧", exact: true })
+      .click();
+    await dialog
+      .getByRole("button", { name: new RegExp(`audit-group-${runId}`) })
+      .click();
+  };
+  for (const edit of [false, true]) {
+    const content = `mobile-retry-${edit}-${runId}`;
+    await input.fill(content);
+    await addGroupLink(dialog, `https://example.com/${content}`);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route(
+      endpoint,
+      async (route) => {
+        await gate;
+        await route.abort("failed");
+      },
+      { times: 1 },
+    );
+    try {
+      const request = page.waitForRequest(endpoint);
+      await input.press("Enter");
+      await request;
+      await reopen();
+      await expect(input).toHaveValue(content);
+      if (edit) await input.fill("次の文章");
+    } finally {
+      release();
+    }
+    await expect(
+      dialog.getByRole("status", { name: "操作結果" }),
+    ).toBeVisible();
+    await expect(input).toHaveValue(edit ? "次の文章" : content);
+    await expect(remove).toHaveCount(edit ? 0 : 1);
+    if (!edit) await remove.click();
+    await reopen();
+    await expect(input).toHaveValue(edit ? "次の文章" : content);
+    await expect(remove).toHaveCount(0);
   }
 });
 
