@@ -2651,7 +2651,7 @@ test("グループ送信の完了時に編集中の下書きを消さない", as
   await login(page);
   const dialog = await openGroup(page);
   const input = dialog.getByPlaceholder("グループへメッセージ");
-  for (const action of ["unchanged", "edit", "reopen"]) {
+  for (const action of ["unchanged", "edit", "reopen", "reply"]) {
     let releaseResponse!: () => void;
     const responseGate = new Promise<void>((resolve) => {
       releaseResponse = resolve;
@@ -2689,6 +2689,12 @@ test("グループ送信の完了時に編集中の下書きを消さない", as
           .getByRole("button", { name: new RegExp(`audit-group-${runId}`) })
           .click();
         await expect(input).toHaveValue(content);
+      } else if (action === "reply") {
+        await dialog
+          .locator("article")
+          .last()
+          .getByRole("button", { name: "返信", exact: true })
+          .click();
       }
     } finally {
       releaseResponse();
@@ -2698,6 +2704,10 @@ test("グループ送信の完了時に編集中の下書きを消さない", as
         dialog.getByRole("button", { name: "送信", exact: true }),
       ).toBeEnabled();
     await expect(input).toHaveValue(edit ? content : "");
+    if (action === "reply")
+      await expect(
+        dialog.getByRole("button", { name: "返信を解除" }),
+      ).toBeVisible();
     expect(
       await page.evaluate(
         (key) => localStorage.getItem(key),
@@ -2777,6 +2787,88 @@ test("グループ送信中に会話を切り替えても送信済みの本文�
   } finally {
     await prisma.groupConversation.delete({ where: { id: other.id } });
   }
+});
+
+test("グループDMの返信下書きを再読み込みしても通常送信にならない", async ({
+  page,
+}) => {
+  const target = await prisma.groupMessage.create({
+    data: { groupId, senderId: memberId, content: `target-${runId}` },
+  });
+  await login(page);
+  const dialog = await openGroup(page);
+  const input = dialog.getByPlaceholder("グループへメッセージ");
+  await dialog
+    .locator("article")
+    .filter({ hasText: target.content })
+    .getByRole("button", { name: "返信", exact: true })
+    .click();
+  const content = `reply-draft-${runId}`;
+  await input.fill(content);
+  await expect(dialog.getByText(`返信: ${target.content}`)).toBeVisible();
+  await page.reload();
+  await openGroup(page);
+  await expect(input).toHaveValue(content);
+  await expect(dialog.getByText(`返信: ${target.content}`)).toBeVisible();
+  await input.press("Enter");
+  await expect(input).toHaveValue("");
+  await expect(dialog.getByRole("button", { name: "返信を解除" })).toHaveCount(
+    0,
+  );
+  expect(
+    await prisma.groupMessage.findMany({
+      where: { groupId, senderId: ownerId, content },
+      select: { replyToId: true },
+    }),
+  ).toEqual([{ replyToId: target.id }]);
+});
+
+test("グループDMの返信下書きで返信先が消えたら解除するまで送信しない", async ({
+  page,
+}) => {
+  const target = await prisma.groupMessage.create({
+    data: { groupId, senderId: memberId, content: `removed-${runId}` },
+  });
+  await login(page);
+  const dialog = await openGroup(page);
+  const input = dialog.getByPlaceholder("グループへメッセージ");
+  const send = dialog.getByRole("button", { name: "送信", exact: true });
+  const content = `missing-reply-${runId}`;
+  await input.fill(content);
+  await dialog
+    .locator("article")
+    .filter({ hasText: target.content })
+    .getByRole("button", { name: "返信", exact: true })
+    .click();
+  await prisma.groupMessage.delete({ where: { id: target.id } });
+  await page.reload();
+  await openGroup(page);
+  await expect(input).toHaveValue(content);
+  const warning = dialog.getByText(/返信先を確認できません/);
+  await expect(warning).toBeVisible();
+  await expect(send).toBeDisabled();
+  await input.press("Enter");
+  await expect(input).toHaveValue(content);
+  const cancel = dialog.getByRole("button", { name: "返信を解除" });
+  for (const width of [768, 414, 320, 375]) {
+    await page.setViewportSize({ width, height: 667 });
+    await expect(warning).toBeInViewport({ ratio: 1 });
+    await expect(cancel).toBeInViewport({ ratio: 1 });
+  }
+  await cancel.click();
+  await expect(send).toBeEnabled();
+  await page.reload();
+  await openGroup(page);
+  await expect(input).toHaveValue(content);
+  await expect(cancel).toHaveCount(0);
+  await send.click();
+  await expect(input).toHaveValue("");
+  expect(
+    await prisma.groupMessage.findMany({
+      where: { groupId, senderId: ownerId, content },
+      select: { replyToId: true },
+    }),
+  ).toEqual([{ replyToId: null }]);
 });
 
 test("グループ送信の応答を別の会話で失っても添付と返信を含めて重複なく再送できる", async ({
